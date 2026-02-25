@@ -1,133 +1,102 @@
-import processing as process
-import calculations as calc
-import csv
-import os
+"""
+AEROSP 548 Project 1: Asteroid Orbit Determination from Telescope Imagery
 
-# Directory containing the images
-image_dir = 'asteroid_images'
+This project performs initial and precision orbit determination of an asteroid
+using real telescope images. The process includes:
+1. Processing telescope images to extract asteroid positions
+2. Initial orbit determination using Gauss's method
+3. Precision orbit determination with differential correction
+4. Asteroid identification by matching orbital elements
+"""
 
-# Instantiate processors
-processor = process.ImageProcessor(image_dir)
-calculator = calc.Calculations()
+import process_telescope_images
+import initial_orbit_determination
+import precision_orbit_determination
+import identify_asteroid
+import astrocalcs
 
-# Reference stars RA/Dec and pixel positions
-reference_stars = {
-    '13OCT2025_0000.png': {
-        'star1': {'ra': '00h 50m 07.6s', 'dec': '-10d 38’ 40”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 47m 50.29s', 'dec': '-10d 54’ 15.1”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 49m 34.66s', 'dec': '-10d 57’ 40.9”', 'pixel': (None, None)},
-    },
-    '14OCT2025_0000.png': {
-        'star1': {'ra': '00h 50m 07.6s', 'dec': '-10d 38’ 40”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 47m 50.29s', 'dec': '-10d 54’ 15.1”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 49m 34.29s', 'dec': '-10d 57’ 40.9”', 'pixel': (None, None)},
-    },
-    '21OCT2025_0000.png': {
-        'star1': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 45m 34.18s', 'dec': '-11d 5’ 42.4”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 46m 13.75s', 'dec': '-11d 27’ 8.6”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 46m 56.25s', 'dec': '-11d 09’ 46.5”', 'pixel': (None, None)},
-    },
-    '23OCT2025_0000.png': {
-        'star1': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 45m 34.18s', 'dec': '-11d 5’ 42.4”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 46m 13.75s', 'dec': '-11d 27’ 8.6”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 46m 58.29s', 'dec': '-11d 09’ 46.5”', 'pixel': (None, None)},
-    },
-    '25OCT2025_0001.png': {
-        'star1': {'ra': '00h 38m 33.20s', 'dec': '-10d 41’ 24.2”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 39m 43.61s', 'dec': '-11d 9’ 2.8”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 36m 51.69s', 'dec': '-11d 7’ 38.5”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 37m 1.05s', 'dec': '-11d 24’ 46.8”', 'pixel': (None, None)},
-    },
-    '26NOV2025_0000.png': {
-        'star1': {'ra': '00h 38m 33.20s', 'dec': '-10d 41’ 24.2”', 'pixel': (None, None)},
-        'star2': {'ra': '00h 39m 43.61s', 'dec': '-11d 9’ 2.8”', 'pixel': (None, None)},
-        'star3': {'ra': '00h 36m 51.69s', 'dec': '-11d 7’ 38.5”', 'pixel': (None, None)},
-        'star4': {'ra': '00h 37m 0.84s', 'dec': '-11d 24’ 46.8”', 'pixel': (None, None)},
-    },
-}
-
-# Load pixel positions from CSV
-if os.path.exists('pixel_positions.csv'):
-    with open('pixel_positions.csv', 'r') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            img, star, x, y = row['image'], row['star'], float(row['x']), float(row['y'])
-            if img in reference_stars and star in reference_stars[img]:
-                reference_stars[img][star]['pixel'] = (x, y)
-
-# Image pairs for animations
-pairs = [
-    ('13OCT2025_0000.png', '14OCT2025_0000.png'),
-    ('21OCT2025_0000.png', '23OCT2025_0000.png'),
-    ('25OCT2025_0001.png', '26NOV2025_0000.png')
-]
-
-# Get pixel positions interactively if not set
-for img_file in processor.image_files:
-    stars = reference_stars[img_file]
-    detected = processor.detect_stars(processor.images[img_file])
-    if len(detected) < 4:
-        print(f"Not enough stars detected in {img_file}, skipping interactive selection.")
-        continue
-    # Use saved pixel positions as initial, or detected if not available
-    initial_positions = []
-    for star in ['star1', 'star2', 'star3', 'star4']:
-        if stars[star]['pixel'][0] is not None:
-            initial_positions.append(stars[star]['pixel'])
-        else:
-            # Fallback to detected, but since loaded, should not happen
-            initial_positions.append((detected[len(initial_positions)][0], detected[len(initial_positions)][1]))
-    print(f"For {img_file}, drag the red (star1), blue (star2), green (star3), black (star4) X markers to the correct positions.")
-    positions = processor.get_pixel_coords_draggable(processor.images[img_file], img_file, initial_positions)
-    for i, star in enumerate(['star1', 'star2', 'star3', 'star4']):
-        stars[star]['pixel'] = positions[i]
-        print(f"Set {star} to {positions[i]}")
-
-# Compute mappings
-mappings = {}
-for img_file in processor.image_files:
-    mappings[img_file] = calculator.compute_mapping(reference_stars[img_file])
-
-# Output RA/Dec for star4
-print("\nKnown RA/Dec for star4:")
-for img_file, stars in reference_stars.items():
-    star = 'star4'
-    if star in stars:
-        ra, dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
-        ra_sex, dec_sex = calculator.degrees_to_sexagesimal(ra, dec)
-        print(f"{img_file} {star}: RA {ra_sex}, Dec {dec_sex}")
-
-print("\nCalculated RA/Dec for star4:")
-for img_file, stars in reference_stars.items():
-    star = 'star4'
-    if star in stars and stars[star]['pixel'][0] is not None:
-        calc_ra, calc_dec = calculator.pixel_to_ra_dec(*stars[star]['pixel'], mappings[img_file])
-        if calc_ra is not None:
-            ra_sex, dec_sex = calculator.degrees_to_sexagesimal(calc_ra, calc_dec)
+if __name__ == "__main__":
+    # Run Problem 1: Process Telescope Images
+    mappings, reference_stars = process_telescope_images.run_process_telescope_images()
+    
+    # Compute and display RA/Dec validation for star4
+    calculator = astrocalcs.Calculations()
+    print("\n" + "="*50)
+    print("RA/DEC VALIDATION FOR STAR4")
+    print("="*50)
+    print("\nKnown RA/Dec for star4:")
+    for img_file, stars in reference_stars.items():
+        star = 'star4'
+        if star in stars:
+            ra, dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
+            ra_sex, dec_sex = calculator.degrees_to_sexagesimal(ra, dec)
             print(f"{img_file} {star}: RA {ra_sex}, Dec {dec_sex}")
-            # Calculate error
-            known_ra, known_dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
-            diff_ra = abs(calc_ra - known_ra)
-            diff_dec = abs(calc_dec - known_dec)
-            print(f"  Error: RA {diff_ra:.6f}°, Dec {diff_dec:.6f}°")
+
+    print("\nCalculated RA/Dec for star4:")
+    for img_file, stars in reference_stars.items():
+        star = 'star4'
+        if star in stars and stars[star]['pixel'][0] is not None:
+            calc_ra, calc_dec = calculator.pixel_to_ra_dec(*stars[star]['pixel'], mappings[img_file])
+            if calc_ra is not None:
+                ra_sex, dec_sex = calculator.degrees_to_sexagesimal(calc_ra, calc_dec)
+                print(f"{img_file} {star}: RA {ra_sex}, Dec {dec_sex}")
+                # Calculate error
+                known_ra, known_dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
+                diff_ra = abs(calc_ra - known_ra)
+                diff_dec = abs(calc_dec - known_dec)
+                print(f"  Error: RA {diff_ra:.6f}°, Dec {diff_dec:.6f}°")
+            else:
+                print(f"{img_file} {star}: Cannot calculate (mapping failed)")
         else:
-            print(f"{img_file} {star}: Cannot calculate (mapping failed)")
-    else:
-        print(f"{img_file} {star}: Pixel not set")
+            print(f"{img_file} {star}: Pixel not set")
+    
+    # Run Problem 2: Initial Orbit Determination
+    initial_orbit_determination.run_initial_orbit_determination()
+    
+    # Run Problem 3: Precision Orbit Determination
+    precision_orbit_determination.run_precision_orbit_determination()
+    
+    # Run Problem 4: Identify Asteroid
+    identify_asteroid.run_identify_asteroid()
+    # Run Problem 1: Process Telescope Images
+    mappings, reference_stars = process_telescope_images.run_process_telescope_images()
+    
+    # Compute and display RA/Dec validation for star4
+    calculator = astrocalcs.Calculations()
+    print("\n" + "="*50)
+    print("RA/DEC VALIDATION FOR STAR4")
+    print("="*50)
+    print("\nKnown RA/Dec for star4:")
+    for img_file, stars in reference_stars.items():
+        star = 'star4'
+        if star in stars:
+            ra, dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
+            ra_sex, dec_sex = calculator.degrees_to_sexagesimal(ra, dec)
+            print(f"{img_file} {star}: RA {ra_sex}, Dec {dec_sex}")
 
-# Run animations
-processor.compute_diffs_and_animate(pairs, reference_stars)
-
-# Save updated pixel positions to CSV
-with open('pixel_positions.csv', 'w', newline='') as f:
-    writer = csv.writer(f)
-    writer.writerow(['image', 'star', 'x', 'y'])
-    for img, stars in reference_stars.items():
-        for star, data in stars.items():
-            x, y = data['pixel']
-            writer.writerow([img, star, x, y])
-print("Pixel positions saved to pixel_positions.csv")
+    print("\nCalculated RA/Dec for star4:")
+    for img_file, stars in reference_stars.items():
+        star = 'star4'
+        if star in stars and stars[star]['pixel'][0] is not None:
+            calc_ra, calc_dec = calculator.pixel_to_ra_dec(*stars[star]['pixel'], mappings[img_file])
+            if calc_ra is not None:
+                ra_sex, dec_sex = calculator.degrees_to_sexagesimal(calc_ra, calc_dec)
+                print(f"{img_file} {star}: RA {ra_sex}, Dec {dec_sex}")
+                # Calculate error
+                known_ra, known_dec = calculator.parse_ra_dec(stars[star]['ra'], stars[star]['dec'])
+                diff_ra = abs(calc_ra - known_ra)
+                diff_dec = abs(calc_dec - known_dec)
+                print(f"  Error: RA {diff_ra:.6f}°, Dec {diff_dec:.6f}°")
+            else:
+                print(f"{img_file} {star}: Cannot calculate (mapping failed)")
+        else:
+            print(f"{img_file} {star}: Pixel not set")
+    
+    # Run Problem 2: Initial Orbit Determination
+    initial_orbit_determination.run_initial_orbit_determination()
+    
+    # Run Problem 3: Precision Orbit Determination
+    precision_orbit_determination.run_precision_orbit_determination()
+    
+    # Run Problem 4: Identify Asteroid
+    identify_asteroid.run_identify_asteroid()

@@ -5,7 +5,18 @@ import matplotlib.animation as animation
 import cv2
 
 class ImageProcessor:
+    """
+    Handles telescope image processing including star detection, pixel selection GUI,
+    and difference image generation for asteroid detection.
+    """
+    
     def __init__(self, image_dir):
+        """
+        Initialize the image processor with a directory of images.
+        
+        Args:
+            image_dir (str): Path to directory containing PNG images
+        """
         self.image_dir = image_dir
         self.image_files = [f for f in os.listdir(image_dir) if f.endswith('.png') and 'diff' not in f]
         self.image_files.sort()
@@ -20,6 +31,17 @@ class ImageProcessor:
             # print(f"Loaded {file}: shape {img.shape}")
 
     def get_pixel_coords_draggable(self, image, title, initial_positions):
+        """
+        Display GUI for manually selecting star pixel positions by dragging markers.
+        
+        Args:
+            image (numpy.ndarray): Grayscale image array
+            title (str): Window title
+            initial_positions (list): List of (x,y) tuples for initial marker positions
+            
+        Returns:
+            list: Final (x,y) positions after user adjustment
+        """
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(10, 8))
         ax.imshow(image, cmap='gray')
@@ -74,6 +96,17 @@ class ImageProcessor:
         return [(int(x), int(y)) for x, y in positions]
 
     def detect_stars(self, image, num_stars=10, threshold=50):
+        """
+        Detect bright stars in an image using thresholding and contour detection.
+        
+        Args:
+            image (numpy.ndarray): Grayscale image
+            num_stars (int): Maximum number of stars to return
+            threshold (int): Brightness threshold for detection
+            
+        Returns:
+            list: List of (x, y, brightness, area) tuples for detected stars
+        """
         # Threshold to find bright spots
         _, thresh = cv2.threshold(image, threshold, 255, cv2.THRESH_BINARY)
         
@@ -99,6 +132,14 @@ class ImageProcessor:
         return stars[:num_stars]
 
     def compute_diffs_and_animate(self, pairs, reference_stars):
+        """
+        Generate difference images between image pairs and create animations
+        to visualize moving objects (asteroids).
+        
+        Args:
+            pairs (list): List of (img1, img2) filename tuples
+            reference_stars (dict): Reference star data with pixel positions
+        """
         for pair in pairs:
             if pair[0] in self.images and pair[1] in self.images:
                 diff = cv2.absdiff(self.images[pair[0]], self.images[pair[1]])

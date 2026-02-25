@@ -1,5 +1,19 @@
 class Calculations:
+    """
+    Astrodynamics calculations for coordinate transformations and orbit determination.
+    """
+    
     def parse_ra_dec(self, ra_str, dec_str):
+        """
+        Parse RA and Dec strings in sexagesimal format to decimal degrees.
+        
+        Args:
+            ra_str (str): Right ascension in format "00h 00m 00.00s"
+            dec_str (str): Declination in format "+00d 00' 00.0\""
+            
+        Returns:
+            tuple: (ra_deg, dec_deg) in decimal degrees
+        """
         # Parse RA
         ra_parts = ra_str.replace('h', '').replace('m', '').replace('s', '').split()
         hours = float(ra_parts[0])
@@ -19,11 +33,23 @@ class Calculations:
         return ra_deg, dec_deg
 
     def compute_mapping(self, stars):
-        # Collect data from stars with pixel positions and valid RA/Dec
+        """
+        Compute affine transformation mapping from pixel coordinates to RA/Dec.
+        Uses reference stars (excluding star4 for validation) to fit the transformation.
+        
+        Args:
+            stars (dict): Dictionary of star data with pixel positions and RA/Dec
+            
+        Returns:
+            dict: Mapping coefficients {'coeffs_ra': [a,b,c], 'coeffs_dec': [d,e,f]}
+                  or None if insufficient data
+        """
         pixels = []
         ras = []
         decs = []
         for star_name, star_data in stars.items():
+            if star_name == 'star4':  # Skip star4 for independent validation
+                continue
             if star_data['pixel'][0] is not None and 'XX' not in star_data['ra']:
                 x, y = star_data['pixel']
                 try:
@@ -55,6 +81,16 @@ class Calculations:
         }
 
     def pixel_to_ra_dec(self, pixel_x, pixel_y, mapping):
+        """
+        Convert pixel coordinates to RA/Dec using the computed mapping.
+        
+        Args:
+            pixel_x, pixel_y (float): Pixel coordinates
+            mapping (dict): Mapping coefficients from compute_mapping
+            
+        Returns:
+            tuple: (ra_deg, dec_deg) or (None, None) if mapping is invalid
+        """
         if mapping is None:
             return None, None
         
@@ -63,6 +99,15 @@ class Calculations:
         return ra, dec
 
     def degrees_to_sexagesimal(self, ra_deg, dec_deg):
+        """
+        Convert RA/Dec from decimal degrees to sexagesimal format.
+        
+        Args:
+            ra_deg, dec_deg (float): Coordinates in decimal degrees
+            
+        Returns:
+            tuple: (ra_str, dec_str) in sexagesimal format
+        """
         # Convert RA degrees to HMS
         hours = ra_deg / 15
         h = int(hours)
