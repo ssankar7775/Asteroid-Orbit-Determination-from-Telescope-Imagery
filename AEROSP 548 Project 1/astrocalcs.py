@@ -48,7 +48,7 @@ class Calculations:
         ras = []
         decs = []
         for star_name, star_data in stars.items():
-            if star_name == 'star4':  # Skip star4 for independent validation
+            if star_name == 'star4' or star_name == 'asteroid':  # Skip star4 for validation and asteroids
                 continue
             if star_data['pixel'][0] is not None and 'XX' not in star_data['ra']:
                 x, y = star_data['pixel']

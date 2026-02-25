@@ -4,21 +4,17 @@ import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 import cv2
 
+# Configure matplotlib for interactive plotting
+import matplotlib
+matplotlib.use('TkAgg')  # Use Tkinter backend for interactive plots
+# plt.ion()  # Turn on interactive mode - commented out to avoid conflicts with block=True
+
 class ImageProcessor:
-    """
-    Handles telescope image processing including star detection, pixel selection GUI,
-    and difference image generation for asteroid detection.
-    """
-    
     def __init__(self, image_dir):
-        """
-        Initialize the image processor with a directory of images.
-        
-        Args:
-            image_dir (str): Path to directory containing PNG images
-        """
         self.image_dir = image_dir
-        self.image_files = [f for f in os.listdir(image_dir) if f.endswith('.png') and 'diff' not in f]
+        # Only load original telescope images, not generated files (diff, visualization)
+        self.image_files = [f for f in os.listdir(image_dir) 
+                           if f.endswith('.png') and 'diff' not in f and 'visualization' not in f]
         self.image_files.sort()
         self.images = {}
         self.load_images()
@@ -31,24 +27,13 @@ class ImageProcessor:
             # print(f"Loaded {file}: shape {img.shape}")
 
     def get_pixel_coords_draggable(self, image, title, initial_positions):
-        """
-        Display GUI for manually selecting star pixel positions by dragging markers.
-        
-        Args:
-            image (numpy.ndarray): Grayscale image array
-            title (str): Window title
-            initial_positions (list): List of (x,y) tuples for initial marker positions
-            
-        Returns:
-            list: Final (x,y) positions after user adjustment
-        """
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(10, 8))
         ax.imshow(image, cmap='gray')
         ax.set_title(title + " - Drag the X markers to the correct star positions")
         
         # Create draggable markers for star1, star2, star3, star4
-        colors = ['red', 'blue', 'green', 'black']
+        colors = ['red', 'blue', 'green', 'orange']
         labels = ['star1', 'star2', 'star3', 'star4']
         scatters = []
         for i, (x, y) in enumerate(initial_positions):
@@ -96,17 +81,6 @@ class ImageProcessor:
         return [(int(x), int(y)) for x, y in positions]
 
     def detect_stars(self, image, num_stars=10, threshold=50):
-        """
-        Detect bright stars in an image using thresholding and contour detection.
-        
-        Args:
-            image (numpy.ndarray): Grayscale image
-            num_stars (int): Maximum number of stars to return
-            threshold (int): Brightness threshold for detection
-            
-        Returns:
-            list: List of (x, y, brightness, area) tuples for detected stars
-        """
         # Threshold to find bright spots
         _, thresh = cv2.threshold(image, threshold, 255, cv2.THRESH_BINARY)
         
@@ -131,15 +105,125 @@ class ImageProcessor:
         stars.sort(key=lambda x: x[2], reverse=True)
         return stars[:num_stars]
 
-    def compute_diffs_and_animate(self, pairs, reference_stars):
+    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None):
         """
-        Generate difference images between image pairs and create animations
-        to visualize moving objects (asteroids).
+        Detect asteroid from difference image (moving object).
         
         Args:
-            pairs (list): List of (img1, img2) filename tuples
-            reference_stars (dict): Reference star data with pixel positions
+            diff_image (np.ndarray): Difference image from cv2.absdiff
+            threshold (int): Brightness threshold for detection
+            exclude_regions (list): List of (center_x, center_y, radius) tuples for reference stars to exclude
+            
+        Returns:
+            tuple: (x, y) asteroid centroid or (None, None) if not found
         """
+        # Threshold to find bright spots
+        _, thresh = cv2.threshold(diff_image, threshold, 255, cv2.THRESH_BINARY)
+        
+        # Find contours
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        
+        candidates = []
+        for cnt in contours:
+            # Compute centroid
+            M = cv2.moments(cnt)
+            if M['m00'] != 0:
+                cx = int(M['m10'] / M['m00'])
+                cy = int(M['m01'] / M['m00'])
+                area = cv2.contourArea(cnt)
+                # Average brightness in region around center
+                y1, y2 = max(0, cy-2), min(diff_image.shape[0], cy+3)
+                x1, x2 = max(0, cx-2), min(diff_image.shape[1], cx+3)
+                brightness = np.mean(diff_image[y1:y2, x1:x2])
+                candidates.append((cx, cy, brightness, area))
+        
+        if not candidates:
+            return None, None
+        
+        # Filter out reference stars if provided
+        if exclude_regions:
+            filtered = []
+            for cx, cy, brightness, area in candidates:
+                is_reference = False
+                for star_x, star_y, exclude_radius in exclude_regions:
+                    dist = np.sqrt((cx - star_x)**2 + (cy - star_y)**2)
+                    if dist < exclude_radius:
+                        is_reference = True
+                        break
+                if not is_reference:
+                    filtered.append((cx, cy, brightness, area))
+            candidates = filtered
+        
+        if not candidates:
+            return None, None
+        
+        # Return brightest candidate
+        candidates.sort(key=lambda x: x[2], reverse=True)
+        cx, cy, brightness, area = candidates[0]
+        return cx, cy
+    
+    def visualize_asteroid_detection(self, pair, diff_image, asteroid_pos, reference_stars, save_path=None):
+        """
+        Visualize asteroid detection with difference image and reference stars marked.
+        
+        Args:
+            pair (tuple): (img1_filename, img2_filename)
+            diff_image (np.ndarray): Difference image
+            asteroid_pos (tuple): (x, y) asteroid position or (None, None)
+            reference_stars (dict): Reference star data for the images
+            save_path (str, optional): Path to save the figure instead of displaying
+        """
+        try:
+            img1, img2 = pair
+            
+            fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 6))
+            fig.suptitle(f"Asteroid Detection: {img1} vs {img2}", fontsize=14)
+            
+            # Original images
+            ax1.imshow(self.images[img1], cmap='gray')
+            ax1.set_title(f"{img1}")
+            ax2.imshow(self.images[img2], cmap='gray')
+            ax2.set_title(f"{img2}")
+            ax3.imshow(diff_image, cmap='gray')
+            ax3.set_title("Difference Image")
+            
+            # Mark reference stars on all three
+            colors = {'star1': 'red', 'star2': 'blue', 'star3': 'green', 'star4': 'orange'}
+            for star_name, color in colors.items():
+                # On img1
+                if star_name in reference_stars.get(img1, {}) and reference_stars[img1][star_name]['pixel'][0] is not None:
+                    x, y = reference_stars[img1][star_name]['pixel']
+                    ax1.scatter(x, y, color=color, marker='x', s=100, label=star_name)
+                
+                # On img2  
+                if star_name in reference_stars.get(img2, {}) and reference_stars[img2][star_name]['pixel'][0] is not None:
+                    x, y = reference_stars[img2][star_name]['pixel']
+                    ax2.scatter(x, y, color=color, marker='x', s=100, label=star_name)
+            
+            # Mark asteroid on difference image
+            if asteroid_pos[0] is not None:
+                ax3.scatter(asteroid_pos[0], asteroid_pos[1], color='yellow', marker='o', s=200, 
+                           label='Asteroid', edgecolors='red', linewidths=2)
+            
+            ax1.legend(loc='upper right', fontsize=8)
+            ax2.legend(loc='upper right', fontsize=8)
+            ax3.legend(loc='upper right', fontsize=8)
+            
+            plt.tight_layout()
+            
+            if save_path:
+                plt.savefig(save_path, dpi=150, bbox_inches='tight')
+                plt.close(fig)
+                print(f"Saved visualization to {save_path}")
+            else:
+                plt.show(block=True)  # Block until window is closed
+            
+        except Exception as e:
+            print(f"Error in visualization for {pair}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    def compute_diffs_and_animate(self, pairs, reference_stars):
         for pair in pairs:
             if pair[0] in self.images and pair[1] in self.images:
                 diff = cv2.absdiff(self.images[pair[0]], self.images[pair[1]])
