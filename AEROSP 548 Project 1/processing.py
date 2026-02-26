@@ -105,7 +105,7 @@ class ImageProcessor:
         stars.sort(key=lambda x: x[2], reverse=True)
         return stars[:num_stars]
 
-    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None):
+    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None, max_candidates=5):
         """
         Detect asteroid from difference image (moving object).
         
@@ -113,9 +113,10 @@ class ImageProcessor:
             diff_image (np.ndarray): Difference image from cv2.absdiff
             threshold (int): Brightness threshold for detection
             exclude_regions (list): List of (center_x, center_y, radius) tuples for reference stars to exclude
+            max_candidates (int): Maximum number of candidates to return
             
         Returns:
-            tuple: (x, y) asteroid centroid or (None, None) if not found
+            list: List of (x, y, brightness, area) tuples, sorted by brightness, or [] if none found
         """
         # Threshold to find bright spots
         _, thresh = cv2.threshold(diff_image, threshold, 255, cv2.THRESH_BINARY)
@@ -138,7 +139,7 @@ class ImageProcessor:
                 candidates.append((cx, cy, brightness, area))
         
         if not candidates:
-            return None, None
+            return []
         
         # Filter out reference stars if provided
         if exclude_regions:
@@ -155,12 +156,11 @@ class ImageProcessor:
             candidates = filtered
         
         if not candidates:
-            return None, None
+            return []
         
-        # Return brightest candidate
+        # Return top candidates sorted by brightness
         candidates.sort(key=lambda x: x[2], reverse=True)
-        cx, cy, brightness, area = candidates[0]
-        return cx, cy
+        return candidates[:max_candidates]
     
     def visualize_asteroid_detection(self, pair, diff_image, asteroid_pos, reference_stars, save_path=None):
         """

@@ -8,7 +8,7 @@ import cv2
 import astrocalcs
 import csv
 
-def run_identify_asteroid():
+def run_identify_asteroid(calc_a=None, calc_e=None, calc_i=None):
     """
     Report the measured asteroid positions and create visualization.
 
@@ -16,10 +16,32 @@ def run_identify_asteroid():
     1. Extracts asteroid RA/Dec measurements for all Oct 2025 images
     2. Creates a table of the five asteroid position pairs
     3. Generates a figure showing reference stars and asteroid for one image
+    4. Compares calculated orbital elements to known asteroids
     """
     print("\n" + "="*60)
     print("PROBLEM 4: ASTEROID IDENTIFICATION")
     print("="*60)
+    
+    if calc_a is not None and calc_e is not None and calc_i is not None:
+        print(f"\nCalculated Orbital Elements:")
+        print(f"Semi-major axis: {calc_a:.3f} AU")
+        print(f"Eccentricity: {calc_e:.6f}")
+        print(f"Inclination: {calc_i:.3f}°")
+        
+        # Compare to known asteroids (example: Ceres)
+        ceres_a = 2.77
+        ceres_e = 0.079
+        ceres_i = 10.6
+        
+        print(f"\nComparison to 1 Ceres:")
+        print(f"Δa: {abs(calc_a - ceres_a):.3f} AU")
+        print(f"Δe: {abs(calc_e - ceres_e):.6f}")
+        print(f"Δi: {abs(calc_i - ceres_i):.3f}°")
+        
+        if abs(calc_a - ceres_a) < 0.1 and abs(calc_e - ceres_e) < 0.01 and abs(calc_i - ceres_i) < 1:
+            print("MATCH: Likely 1 Ceres!")
+        else:
+            print("NO MATCH: Different asteroid or poor orbit determination.")
 
     # Load asteroid positions from the main processing results
     asteroid_positions = load_asteroid_positions()

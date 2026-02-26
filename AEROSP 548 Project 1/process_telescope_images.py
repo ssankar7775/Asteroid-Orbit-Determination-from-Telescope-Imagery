@@ -3,6 +3,162 @@ import astrocalcs as calc
 import csv
 import os
 import cv2
+import numpy as np
+
+def select_asteroid_by_motion_prediction(pair, candidates, previous_asteroids, mappings, reference_stars, calculator):
+    """
+    Select the correct asteroid candidate for the third pair using motion prediction.
+    
+    Args:
+        pair (tuple): (img1, img2) for the current pair
+        candidates (list): List of (x, y, brightness, area) candidates
+        previous_asteroids (dict): Asteroid positions from previous pairs
+        mappings (dict): Pixel-to-RA/Dec mappings
+        reference_stars (dict): Reference star data
+        calculator: Astro calculations object
+        
+    Returns:
+        tuple: (x, y) of selected asteroid position, or None
+    """
+    img1, img2 = pair
+    
+    # Get positions from first two pairs
+    pairs_list = list(previous_asteroids.keys())
+    if len(pairs_list) < 2:
+        return None
+    
+    pair1, pair2 = pairs_list[0], pairs_list[1]
+    pos1 = previous_asteroids[pair1]  # pixel position in pair1's img1
+    pos2 = previous_asteroids[pair2]  # pixel position in pair2's img1
+    
+    # Convert to RA/Dec
+    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[0]])
+    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[0]])
+    
+    if ra1 is None or ra2 is None:
+        return None
+    
+    # Extract dates for time calculation
+    date1_str = pair1[0].split('_')[0]  # e.g., '13OCT2025'
+    date2_str = pair2[0].split('_')[0]  # e.g., '21OCT2025'
+    date3_str = img2.split('_')[0]      # e.g., '26NOV2025'
+    
+    # Parse dates
+    def parse_date(date_str):
+        if 'OCT' in date_str:
+            day = int(date_str.split('OCT')[0])
+            return 10, day, 2025
+        elif 'NOV' in date_str:
+            day = int(date_str.split('NOV')[0])
+            return 11, day, 2025
+        return None
+    
+    month1, day1, year1 = parse_date(date1_str)
+    month2, day2, year2 = parse_date(date2_str)
+    month3, day3, year3 = parse_date(date3_str)
+    
+    if None in [month1, month2, month3]:
+        return None
+    
+    # Calculate Julian dates (approximate)
+    def jd_from_date(month, day, year):
+        return 367 * year - (7 * (year + (month + 9) // 12)) // 4 + (275 * month) // 9 + day + 1721013.5
+    
+    jd1 = jd_from_date(month1, day1, year1)
+    jd2 = jd_from_date(month2, day2, year2)
+    jd3 = jd_from_date(month3, day3, year3)
+    
+    # Calculate velocities (degrees per day)
+    dt12 = jd2 - jd1
+    dt23 = jd3 - jd2
+    
+    if dt12 <= 0 or dt23 <= 0:
+        return None
+    
+    ra_vel = (ra2 - ra1) / dt12  # deg/day
+    dec_vel = (dec2 - dec1) / dt12  # deg/day
+    
+    # Predict position at jd3
+    pred_ra = ra2 + ra_vel * dt23
+    pred_dec = dec2 + dec_vel * dt23
+    
+    print(f"    Motion prediction: RA_vel={ra_vel:.6f}°/day, Dec_vel={dec_vel:.6f}°/day")
+    pred_ra_sex, pred_dec_sex = calculator.degrees_to_sexagesimal(pred_ra, pred_dec)
+    print(f"    Predicted position: RA {pred_ra_sex}, Dec {pred_dec_sex}")
+    
+    # Convert prediction to pixel coordinates in img2
+    # Solve inverse affine transformation
+    mapping = mappings[img2]
+    if mapping is None:
+        return None
+    
+    a, b, c = mapping['coeffs_ra']
+    d, e, f = mapping['coeffs_dec']
+    
+    # ra = a*x - b*y + c
+    # dec = d*x - e*y + f
+    # So: ra - c = a*x - b*y
+    #     dec - f = d*x - e*y
+    
+    A = np.array([[a, -b], [d, -e]])
+    B = np.array([pred_ra - c, pred_dec - f])
+    
+    try:
+        x, y = np.linalg.solve(A, B)
+        pred_x, pred_y = x, y
+    except np.linalg.LinAlgError:
+        print("    Failed to solve inverse transformation")
+        return None
+    
+    print(f"    Predicted pixel: ({pred_x:.1f}, {pred_y:.1f})")
+    
+    # Find candidate closest to prediction
+    min_dist = float('inf')
+    best_candidate = None
+    
+    for cand_x, cand_y, brightness, area in candidates:
+        dist = np.sqrt((cand_x - pred_x)**2 + (cand_y - pred_y)**2)
+        if dist < min_dist:
+            min_dist = dist
+            best_candidate = (cand_x, cand_y)
+    
+    # Only accept if within reasonable distance (e.g., 200 pixels)
+    if min_dist < 200:
+        # Check velocity consistency
+        ra3, dec3 = calculator.pixel_to_ra_dec(best_candidate[0], best_candidate[1], mappings[img2])
+        if ra3 is not None and dec3 is not None:
+            vel_ra_check = (ra3 - ra2) / dt23
+            vel_dec_check = (dec3 - dec2) / dt23
+            vel_diff_ra = abs(vel_ra_check - ra_vel)
+            vel_diff_dec = abs(vel_dec_check - dec_vel)
+            if vel_diff_ra < 0.2 and vel_diff_dec < 0.2:  # 0.2 deg/day threshold
+                print(f"    Selected candidate at ({best_candidate[0]:.1f}, {best_candidate[1]:.1f}) - {min_dist:.1f} pixels from prediction, velocity consistent")
+                return best_candidate
+            else:
+                print(f"    Candidate at ({best_candidate[0]:.1f}, {best_candidate[1]:.1f}) rejected - velocity inconsistent (diff: RA {vel_diff_ra:.3f}, Dec {vel_diff_dec:.3f} deg/day)")
+                return None
+        else:
+            print(f"    Selected candidate at ({best_candidate[0]:.1f}, {best_candidate[1]:.1f}) - {min_dist:.1f} pixels from prediction (RA/Dec conversion failed)")
+            return best_candidate
+    else:
+        print(f"    No candidate within 200 pixels of prediction (closest: {min_dist:.1f} pixels)")
+        # Check if brightest candidate has consistent velocity
+        if candidates:
+            ast_x, ast_y, brightness, area = candidates[0]
+            ra3, dec3 = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img2])
+            if ra3 is not None and dec3 is not None:
+                vel_ra_check = (ra3 - ra2) / dt23
+                vel_dec_check = (dec3 - dec2) / dt23
+                vel_diff_ra = abs(vel_ra_check - ra_vel)
+                vel_diff_dec = abs(vel_dec_check - dec_vel)
+                if vel_diff_ra < 0.2 and vel_diff_dec < 0.2:
+                    print(f"    Brightest candidate velocity consistent (diff: RA {vel_diff_ra:.3f}, Dec {vel_diff_dec:.3f} deg/day), using it")
+                    return (ast_x, ast_y)
+                else:
+                    print(f"    Brightest candidate velocity inconsistent (diff: RA {vel_diff_ra:.3f}, Dec {vel_diff_dec:.3f} deg/day), rejecting")
+                    return None
+        return None
+
 
 def run_process_telescope_images():
     """
@@ -181,7 +337,9 @@ def run_process_telescope_images():
     # Step 6: Detect asteroid from difference images (only for images that have asteroids)
     print("\nDetecting asteroid positions...")
     asteroids = {}
-    for pair in pairs:
+    asteroid_candidates = {}  # Store candidates for motion prediction
+    
+    for i, pair in enumerate(pairs):
         img1, img2 = pair
         if pair not in diff_images:
             print(f"  {img1}/{img2}: No difference image")
@@ -204,18 +362,38 @@ def run_process_telescope_images():
                     x, y = pixel
                     exclude_regions.append((x, y, 20))  # 20-pixel exclusion radius
         
-        # Detect asteroid centroid
-        ast_x, ast_y = processor.detect_asteroid_from_diff(
+        # Detect asteroid candidates
+        candidates = processor.detect_asteroid_from_diff(
             diff_images[pair], 
             threshold=30, 
-            exclude_regions=exclude_regions
+            exclude_regions=exclude_regions,
+            max_candidates=10  # Get multiple candidates
         )
         
-        if ast_x is not None:
+        asteroid_candidates[pair] = candidates
+        
+        if not candidates:
+            print(f"  {img1}/{img2}: No asteroid candidates detected")
+            continue
+        
+        # For first two pairs, use brightest candidate
+        if i < 2:
+            ast_x, ast_y, brightness, area = candidates[0]
             asteroids[pair] = (ast_x, ast_y)
-            print(f"  {img1}/{img2}: Asteroid at ({ast_x}, {ast_y})")
+            print(f"  {img1}/{img2}: Asteroid at ({ast_x}, {ast_y}) [brightness: {brightness:.1f}]")
         else:
-            print(f"  {img1}/{img2}: No asteroid detected")
+            # For third pair, use motion prediction to select correct candidate
+            selected_pos = select_asteroid_by_motion_prediction(
+                pair, candidates, asteroids, mappings, reference_stars, calculator
+            )
+            if selected_pos:
+                asteroids[pair] = selected_pos
+                print(f"  {img1}/{img2}: Asteroid at {selected_pos} [motion prediction]")
+            else:
+                # Fallback to brightest
+                ast_x, ast_y, brightness, area = candidates[0]
+                asteroids[pair] = (ast_x, ast_y)
+                print(f"  {img1}/{img2}: Asteroid at ({ast_x}, {ast_y}) [fallback to brightest]")
 
     # Step 7: Save pixel positions to CSV
     print("\nSaving results...")
@@ -275,4 +453,5 @@ def run_process_telescope_images():
         
         print("All visualizations completed.")
     
+    return mappings, reference_stars, asteroids
     return mappings, reference_stars, asteroids

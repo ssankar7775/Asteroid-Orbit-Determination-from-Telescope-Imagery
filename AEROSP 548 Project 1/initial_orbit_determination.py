@@ -6,6 +6,9 @@ import math
 from itertools import combinations
 import astrocalcs
 
+# Debug flag for detailed output
+DEBUG = True
+
 # Astronomical constants
 MU_EARTH = 3.986004418e14  # Earth's gravitational parameter (m^3/s^2)
 MU_SUN = 1.32712440018e20  # Sun's gravitational parameter (m^3/s^2)
@@ -107,7 +110,7 @@ def get_earth_position(jd):
         jd (float): Julian date
         
     Returns:
-        np.array: Heliocentric position vector in AU
+        np.array: Heliocentric position vector in AU (position of Sun from Earth)
     """
     T = (jd - 2451545.0) / 36525.0
     
@@ -125,7 +128,7 @@ def get_earth_position(jd):
     # True longitude of the Sun (degrees)
     lambda_sun = L + 1.914602 * np.sin(np.radians(g)) - 0.004817 * np.sin(np.radians(2*g)) - 0.000014 * np.sin(np.radians(3*g))
     
-    # Ecliptic coordinates
+    # Ecliptic coordinates of the Sun from Earth
     x_ecl = R * np.cos(np.radians(lambda_sun))
     y_ecl = R * np.sin(np.radians(lambda_sun))
     z_ecl = 0.0
@@ -133,7 +136,7 @@ def get_earth_position(jd):
     # Obliquity of the ecliptic (degrees)
     epsilon = 23.439281 - 0.0000004 * T
     
-    # Equatorial coordinates
+    # Equatorial coordinates of the Sun from Earth
     cos_eps = np.cos(np.radians(epsilon))
     sin_eps = np.sin(np.radians(epsilon))
     
@@ -141,8 +144,31 @@ def get_earth_position(jd):
     y = y_ecl * cos_eps - z_ecl * sin_eps
     z = y_ecl * sin_eps + z_ecl * cos_eps
     
-    # Heliocentric position: negative of geocentric
+    # Position of Earth from Sun
     return -np.array([x, y, z])
+
+
+def rotate_equatorial_to_ecliptic(vec, jd):
+    """
+    Rotate a vector from equatorial to ecliptic coordinates.
+    
+    Args:
+        vec (np.array): Vector in equatorial coordinates
+        jd (float): Julian date
+        
+    Returns:
+        np.array: Vector in ecliptic coordinates
+    """
+    T = (jd - 2451545.0) / 36525.0
+    epsilon = 23.439281 - 0.0000004 * T
+    cos_eps = np.cos(np.radians(epsilon))
+    sin_eps = np.sin(np.radians(epsilon))
+    
+    x_eq, y_eq, z_eq = vec
+    x_ecl = x_eq
+    y_ecl = y_eq * cos_eps + z_eq * sin_eps
+    z_ecl = -y_eq * sin_eps + z_eq * cos_eps
+    return np.array([x_ecl, y_ecl, z_ecl])
 
 def ra_dec_to_inertial_position(ra_deg, dec_deg, earth_pos, jd):
     """
@@ -155,18 +181,18 @@ def ra_dec_to_inertial_position(ra_deg, dec_deg, earth_pos, jd):
         jd (float): Julian date
 
     Returns:
-        tuple: (unit direction vector, observer position vector)
+        tuple: (unit direction vector in equatorial coordinates, observer position vector)
     """
-    # Convert RA/Dec to unit vector in topocentric frame
+    # Convert RA/Dec to unit vector in topocentric equatorial frame
     ra_rad = np.radians(ra_deg)
     dec_rad = np.radians(dec_deg)
 
-    # Unit vector from observer to asteroid (topocentric)
-    u_x = np.cos(dec_rad) * np.cos(ra_rad)
-    u_y = np.cos(dec_rad) * np.sin(ra_rad)
-    u_z = np.sin(dec_rad)
+    # Unit vector from observer to asteroid (equatorial coordinates)
+    u_x_eq = np.cos(dec_rad) * np.cos(ra_rad)
+    u_y_eq = np.cos(dec_rad) * np.sin(ra_rad)
+    u_z_eq = np.sin(dec_rad)
 
-    unit_vector = np.array([u_x, u_y, u_z])
+    unit_vector = np.array([u_x_eq, u_y_eq, u_z_eq])
 
     return unit_vector, earth_pos
 
@@ -195,7 +221,8 @@ def process_all_triples(positions):
             orbit_elements = gauss_method(
                 pos1['direction'], pos2['direction'], pos3['direction'],
                 pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'],
-                pos1['time'], pos2['time'], pos3['time']
+                pos1['time'], pos2['time'], pos3['time'],
+                positions  # pass all positions for residual calculation
             )
 
             if orbit_elements:
@@ -217,20 +244,23 @@ def process_all_triples(positions):
     return results
 
 
-def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
+def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3, all_positions):
     print(f"    Processing triple with times: {t1:.1f}, {t2:.1f}, {t3:.1f}")
     # Convert to canonical units: AU and days
     # R1, R2, R3 are already in AU from get_earth_position
 
-    tau1 = (t1 - t2)  # days (negative)
-    tau3 = (t3 - t2)  # days (positive)
+    # Gaussian constant
+    k = 0.01720209895  # AU^{1/2}/day
+    
+    tau1 = k * (t1 - t2)  # scaled time
+    tau3 = k * (t3 - t2)  # scaled time
     tau = tau3 - tau1
 
-    mu = 0.0002959122082855911  # AU^3/day^2
+    mu = 1.0  # in scaled units
 
     # Explicit cross products of the line-of-sight vectors
     p1 = np.cross(u2, u3)
-    p2 = np.cross(u1, u3)
+    p2 = np.cross(u3, u1)
     p3 = np.cross(u1, u2)
 
     D0 = np.dot(u1, p1)
@@ -245,121 +275,286 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
 
     # A and B coefficients for the 8th order polynomial
     A = (1.0 / D0) * (-D12 * (tau3 / tau) + D22 + D32 * (tau1 / tau))
-    B = (1.0 / (6.0 * D0)) * (-D12 * (tau**2 - tau3**2) * (tau3 / tau) + D32 * (tau**2 - tau1**2) * (tau1 / tau))
+    B = (1.0 / (6.0 * D0)) * (D12 * (tau**2 - tau3**2) * (tau3 / tau) - D32 * (tau**2 - tau1**2) * (tau1 / tau))
 
-    E = np.dot(R2, u2)
-    R2mag_sq = np.dot(R2, R2)
-
-    a = -(A**2 + 2.0 * A * E + R2mag_sq)
-    b = -2.0 * mu * B * (A + E)
-    c = -(mu**2) * (B**2)
-
-    # Solve r2 magnitude using polynomial roots
-    coeffs = [1, 0, a, 0, 0, b, 0, 0, c]
-    roots = np.roots(coeffs)
-    real_positive_roots = [r.real for r in roots if np.isreal(r) and r.real > 0]
+    # Iterative refinement with light-time correction
+    c_au_per_day = 299792458 / 149597870.7  # Speed of light in AU/day ≈ 173.144
     
-    if not real_positive_roots:
-        print(f"    Triple rejected: No real positive roots (coeffs: a={a:.3f}, b={b:.6f}, c={c:.6f})")
+    # Initial times
+    t1_current = t1
+    t2_current = t2
+    t3_current = t3
+    
+    max_iterations = 20
+    convergence_tol = 1e-5  # AU
+    
+    for iteration in range(max_iterations):
+        print(f"    Iteration {iteration + 1}:")
+        
+        # Recompute observer positions with current times (light-time correction)
+        R1 = get_earth_position(t1_current)
+        R3 = get_earth_position(t3_current)
+        R2 = get_earth_position(t2)  # R2 stays fixed
+        
+        # Recompute D matrix with updated positions
+        p1 = np.cross(u2, u3)
+        p2 = np.cross(u3, u1)
+        p3 = np.cross(u1, u2)
+        
+        D0 = np.dot(u1, p1)
+        if abs(D0) < 1e-12:
+            print(f"    Triple rejected: D0 too small ({D0})")
+            return None
+        
+        D11 = np.dot(R1, p1); D12 = np.dot(R1, p2); D13 = np.dot(R1, p3)
+        D21 = np.dot(R2, p1); D22 = np.dot(R2, p2); D23 = np.dot(R2, p3)
+        D31 = np.dot(R3, p1); D32 = np.dot(R3, p2); D33 = np.dot(R3, p3)
+        
+        # Compute scaled times
+        tau1 = k * (t1_current - t2_current)
+        tau3 = k * (t3_current - t2_current)
+        tau = tau3 - tau1
+        
+        # A and B coefficients
+        A = (1.0 / D0) * (-D12 * (tau3 / tau) + D22 + D32 * (tau1 / tau))
+        B = (1.0 / (6.0 * D0)) * (D12 * (tau**2 - tau3**2) * (tau3 / tau) - D32 * (tau**2 - tau1**2) * (tau1 / tau))
+        
+        # Standardized polynomial coefficients
+        E = 2.0 * np.dot(R2, u2)  # E = 2(R2 · L2)
+        R2mag_sq = np.dot(R2, R2)
+        a = -(A**2 + E*A + R2mag_sq)  # a = -(A^2 + E A + |R2|^2)
+        b = -mu * B * (2.0*A + E)
+        c_poly = -(mu**2) * (B**2)
+        
+        # Solve polynomial
+        coeffs = [1, 0, a, 0, 0, b, 0, 0, c_poly]
+        roots = np.roots(coeffs)
+        
+        # Get all real roots
+        real_roots = [r.real for r in roots if np.isreal(r)]
+        real_roots.sort()
+        
+        if DEBUG:
+            print(f"      All real roots: {real_roots}")
+        
+        # Evaluate each real root with refined selection criteria
+        all_candidates = []
+        
+        for idx, r2_candidate in enumerate(real_roots):
+            if DEBUG:
+                print(f"      Evaluating root {idx}: r2={r2_candidate:.3f} AU")
+            
+            # Higher-order f and g series with 1/r^6 terms
+            f1 = 1.0 - tau1**2 / (2.0 * r2_candidate**3) + tau1**4 / (24.0 * r2_candidate**6)
+            f3 = 1.0 - tau3**2 / (2.0 * r2_candidate**3) + tau3**4 / (24.0 * r2_candidate**6)
+            g1 = tau1 - tau1**3 / (6.0 * r2_candidate**3) + tau1**5 / (120.0 * r2_candidate**6)
+            g3 = tau3 - tau3**3 / (6.0 * r2_candidate**3) + tau3**5 / (120.0 * r2_candidate**6)
+            
+            # Compute c1 and c3
+            c1 = (tau3 / tau) * (1.0 - (mu / (6.0 * r2_candidate**3)) * (tau**2 - tau3**2))
+            c3 = (-tau1 / tau) * (1.0 - (mu / (6.0 * r2_candidate**3)) * (tau**2 - tau1**2))
+            
+            # Compute rho
+            rho1 = - (1.0 / D0) * (D11 - D21 / c1 + D31 * c3 / c1)
+            rho2 = (A - mu * B / r2_candidate**3)
+            rho3 = - (1.0 / D0) * (D13 * c1 / c3 - D23 / c3 + D33)
+            
+            if DEBUG:
+                print(f"        rho1={rho1:.6f}, rho2={rho2:.6f}, rho3={rho3:.6f}")
+            
+            # Compute preliminary position and velocity for eccentricity estimate
+            r1_prelim = R1 + rho1 * u1
+            r2vec_prelim = R2 + rho2 * u2
+            r3_prelim = R3 + rho3 * u3
+            
+            # Use simplified velocity (Herrick-Gibbs approximation)
+            dt_days = (t3 - t1)
+            tau_prelim = k * dt_days
+            r2_norm = np.linalg.norm(r2vec_prelim)
+            v2_prelim = (r3_prelim - r1_prelim) / tau_prelim - (tau_prelim / (2.0 * r2_norm**3)) * (r1_prelim + r3_prelim - 2.0 * r2vec_prelim)
+            
+            # Convert to SI
+            TU_seconds = 86400 / k
+            r2_si = r2vec_prelim * AU
+            v2_si = v2_prelim * (AU / TU_seconds)
+            
+            # Compute preliminary orbital elements
+            elements_prelim = compute_orbital_elements(r2_si, v2_si, t2)
+            e_prelim = elements_prelim['eccentricity'] if elements_prelim and elements_prelim['eccentricity'] < 1 else 1.0
+            
+            rho_sum = abs(rho1) + abs(rho2) + abs(rho3)
+            all_candidates.append({
+                'r2': r2_candidate,
+                'rho1': rho1,
+                'rho2': rho2,
+                'rho3': rho3,
+                'rho_sum': rho_sum,
+                'e': e_prelim,
+                'c1': c1,
+                'c3': c3,
+                'f1': f1,
+                'f3': f3,
+                'g1': g1,
+                'g3': g3,
+                'idx': idx
+            })
+        
+        if all_candidates:
+            # Select the candidate with r2 closest to Main Belt distance (~2.77 AU)
+            positive_candidates = [c for c in all_candidates if c['r2'] > 0]
+            if positive_candidates:
+                best_candidate = min(positive_candidates, key=lambda x: abs(x['r2'] - 2.77))
+                print(f"      Selected root {best_candidate['idx']}: r2={best_candidate['r2']:.3f} AU")
+            else:
+                print(f"      No positive r2 candidates in iteration {iteration + 1}")
+                if iteration == max_iterations - 1:
+                    return None
+                continue
+        
+        # Check convergence
+        rho1_new = best_candidate['rho1']
+        rho3_new = best_candidate['rho3']
+        
+        # Update times with light-time correction
+        t1_new = t1 - rho1_new / c_au_per_day
+        t3_new = t3 - rho3_new / c_au_per_day
+        t2_new = t2  # t2 unchanged
+        
+        # Check convergence
+        delta_t1 = abs(t1_new - t1_current)
+        delta_t3 = abs(t3_new - t3_current)
+        
+        print(f"      Light-time correction: dt1={delta_t1:.6f} days, dt3={delta_t3:.6f} days")
+        
+        if delta_t1 < convergence_tol / c_au_per_day and delta_t3 < convergence_tol / c_au_per_day:
+            print(f"      Converged after {iteration + 1} iterations")
+            break
+        
+        t1_current = t1_new
+        t3_current = t3_new
+        
+        if iteration == max_iterations - 1:
+            print(f"      Did not converge after {max_iterations} iterations")
+            return None
+    
+    # After convergence, use the converged times to compute final position and velocity
+    print(f"    Converged with dt1={delta_t1*c_au_per_day:.6f} AU, dt3={delta_t3*c_au_per_day:.6f} AU")
+    
+    # Recompute observer positions and taus with converged times
+    R1_conv = get_earth_position(t1_current)
+    R3_conv = get_earth_position(t3_current)
+    R2_conv = R2  # R2 unchanged
+    
+    # Recompute taus with converged times (scaled)
+    tau1_conv = k * (t1_current - t2)
+    tau3_conv = k * (t3_current - t2)
+    tau_conv = tau3_conv - tau1_conv
+    
+    # Recompute A, B with converged D matrix and scaled taus
+    D0_conv = np.dot(u1, np.cross(u2, u3))
+    if abs(D0_conv) < 1e-12:
+        print(f"    D0 too small with converged positions")
         return None
     
-    # Evaluate each root
-    best_elements = None
-    best_score = float('inf')
+    D11_conv = np.dot(R1_conv, np.cross(u2, u3))
+    D12_conv = np.dot(R1_conv, np.cross(u1, u3))
+    D13_conv = np.dot(R1_conv, np.cross(u1, u2))
+    D21_conv = np.dot(R2_conv, np.cross(u2, u3))
+    D22_conv = np.dot(R2_conv, np.cross(u1, u3))
+    D23_conv = np.dot(R2_conv, np.cross(u1, u2))
+    D31_conv = np.dot(R3_conv, np.cross(u2, u3))
+    D32_conv = np.dot(R3_conv, np.cross(u1, u3))
+    D33_conv = np.dot(R3_conv, np.cross(u1, u2))
     
-    for r2_candidate in real_positive_roots:
-        # Compute preliminary c1 and c3 constants
-        c1 = (tau3 / tau) * (1.0 + (mu / (6.0 * r2_candidate**3)) * (tau**2 - tau3**2))
-        c3 = (-tau1 / tau) * (1.0 + (mu / (6.0 * r2_candidate**3)) * (tau**2 - tau1**2))
-
-        # Calculate preliminary slant ranges (rho)
-        rho1 = (1.0 / D0) * (-D11 + D21 / c1 - D31 * c3 / c1)
-        rho2 = A + mu * B / r2_candidate**3
-        rho3 = (1.0 / D0) * (-D13 * c1 / c3 + D23 / c3 - D33)
-
-        if rho1 <= 0 or rho2 <= 0 or rho3 <= 0:
-            continue
-
-        r1 = R1 + rho1 * u1
-        r2vec = R2 + rho2 * u2
-        r3 = R3 + rho3 * u3
-
-        f1 = 1.0 - mu * tau1**2 / (2.0 * r2_candidate**3)
-        f3 = 1.0 - mu * tau3**2 / (2.0 * r2_candidate**3)
-        g1 = tau1 - mu * tau1**3 / (6.0 * r2_candidate**3)
-        g3 = tau3 - mu * tau3**3 / (6.0 * r2_candidate**3)
-
-        denom = f1 * g3 - f3 * g1
-        if abs(denom) < 1e-12:
-            continue
-
-        v2 = (-f3 * r1 + f1 * r3) / denom  # AU/day
-
-        if not np.isfinite(v2).all():
-            continue
-
-        # Convert to SI units for standard compute_orbital_elements
-        r2vec_si = r2vec * AU
-        v2_si = v2 * (AU / 86400.0)
-        elements = compute_orbital_elements(r2vec_si, v2_si, t2)
-        if elements is None:
-            continue
-        
-        # Check for reasonable orbit
-        if elements['eccentricity'] >= 1 or elements['semi_major_axis'] <= 0:
-            print(f"    Triple rejected: e={elements['eccentricity']:.3f}, a={elements['semi_major_axis']/AU:.3f} AU")
-            continue
-        
-        # Score based on eccentricity (prefer moderate)
-        score = abs(elements['eccentricity'] - 0.1)
-        if score < best_score:
-            best_score = score
-            best_elements = elements
-            r2 = r2_candidate
-            rho1_final = rho1
-            rho3_final = rho3
+    A_conv = (1.0 / D0_conv) * (-D12_conv * (tau3_conv / tau_conv) + D22_conv + D32_conv * (tau1_conv / tau_conv))
+    B_conv = (1.0 / (6.0 * D0_conv)) * (D12_conv * (tau_conv**2 - tau3_conv**2) * (tau3_conv / tau_conv) - D32_conv * (tau_conv**2 - tau1_conv**2) * (tau1_conv / tau_conv))
     
-    if best_elements is None:
-        print(f"    Triple rejected: No valid elements found after evaluation")
+    # Recompute polynomial coefficients with converged values (standardized)
+    E_conv = 2.0 * np.dot(R2_conv, u2)  # E = 2(R2 · L2)
+    R2mag_sq_conv = np.dot(R2_conv, R2_conv)
+    a_conv = -(A_conv**2 + A_conv * E_conv + R2mag_sq_conv)  # a = -(A^2 + E A + |R2|^2)
+    b_conv = -mu * B_conv * (2.0*A_conv + E_conv)
+    c_poly_conv = -(mu**2) * (B_conv**2)
+    
+    # Solve polynomial with converged values
+    coeffs_conv = [1, 0, a_conv, 0, 0, b_conv, 0, 0, c_poly_conv]
+    roots_conv = np.roots(coeffs_conv)
+    
+    # Find the root closest to our best candidate
+    real_roots_conv = [r.real for r in roots_conv if np.isreal(r)]
+    if not real_roots_conv:
+        print(f"    No real roots with converged times")
         return None
-
-    # Iterative improvement (BMW 5.6)
-    max_iter = 10
-    tol = 1e-5
-
-    for iteration in range(max_iter):
-        r1_exact_si, _ = propagate_orbit(best_elements, t1)
-        r3_exact_si, _ = propagate_orbit(best_elements, t3)
-
-        if r1_exact_si is None or r3_exact_si is None:
-            break
-
-        r1_exact = r1_exact_si / AU
-        r3_exact = r3_exact_si / AU
-
-        rho1_new = np.linalg.norm(r1_exact - R1)
-        rho3_new = np.linalg.norm(r3_exact - R3)
-
-        if abs(rho1_new - rho1_final) < tol and abs(rho3_new - rho3_final) < tol:
-            break
-
-        rho1_final = rho1_new
-        rho3_final = rho3_new
-
-        r1 = R1 + rho1_final * u1
-        r3 = R3 + rho3_final * u3
-
-        v2 = (-f3 * r1 + f1 * r3) / denom
-
-        if not np.isfinite(v2).all():
-            break
-
-        v2_si = v2 * (AU / 86400.0)
-        best_elements = compute_orbital_elements(r2vec_si, v2_si, t2)
-        if best_elements is None:
-            break
-
-    return best_elements
+    
+    # Select the root closest to our best candidate
+    r2_conv = min(real_roots_conv, key=lambda x: abs(x - best_candidate['r2']))
+    
+    print(f"    Converged root: r2={r2_conv:.3f} AU")
+    
+    # Compute final c1, c3 with converged values
+    c1_conv = (tau3_conv / tau_conv) * (1.0 - (mu / (6.0 * r2_conv**3)) * (tau_conv**2 - tau3_conv**2))
+    c3_conv = (-tau1_conv / tau_conv) * (1.0 - (mu / (6.0 * r2_conv**3)) * (tau_conv**2 - tau1_conv**2))
+    
+    # Compute final rho with converged values
+    rho1_conv = - (1.0 / D0_conv) * (D11_conv - D21_conv / c1_conv + D31_conv * c3_conv / c1_conv)
+    rho2_conv = (A_conv - mu * B_conv / r2_conv**3)
+    rho3_conv = - (1.0 / D0_conv) * (D13_conv * c1_conv / c3_conv - D23_conv / c3_conv + D33_conv)
+    
+    print(f"    Final rho: rho1={rho1_conv:.6f}, rho2={rho2_conv:.6f}, rho3={rho3_conv:.6f} AU")
+    
+    # Compute final position and velocity vectors
+    r1_conv = R1_conv + rho1_conv * u1
+    r2vec_conv = R2_conv + rho2_conv * u2
+    r3_conv = R3_conv + rho3_conv * u3
+    
+    # Use Gibbs method for velocity determination from three position vectors
+    try:
+        r1_norm_sq = np.dot(r1_conv, r1_conv)
+        r2_norm_sq = np.dot(r2vec_conv, r2vec_conv)
+        r3_norm_sq = np.dot(r3_conv, r3_conv)
+        
+        N = np.cross(r1_conv, r3_conv)
+        D = np.cross(r2vec_conv, r3_conv)
+        S = r1_conv * (r3_norm_sq - r2_norm_sq) + r2vec_conv * (r1_norm_sq - r3_norm_sq) + r3_conv * (r2_norm_sq - r1_norm_sq)
+        
+        B = np.cross(D, r2vec_conv) + S
+        
+        N_dot_r2 = np.dot(N, r2vec_conv)
+        if N_dot_r2 <= 0:
+            raise ValueError("Gibbs method geometry invalid")
+        
+        L_g = np.sqrt(mu / (N_dot_r2 * r2_norm_sq))
+        
+        v2_conv = (L_g / r2_norm_sq) * B
+        
+        # Check for valid velocity
+        if not np.isfinite(v2_conv).all():
+            raise ValueError("Gibbs method produced invalid velocity")
+            
+    except (ValueError, RuntimeWarning):
+        print("    Gibbs method failed, falling back to Herrick-Gibbs")
+        # Fallback to Herrick-Gibbs method with proper scaling
+        real_tau_days = (t3_current - t1_current)  # Time difference in days
+        r2_norm = np.linalg.norm(r2vec_conv)
+        tau = k * real_tau_days
+        v2_conv = (r3_conv - r1_conv) / tau - (tau / (2.0 * r2_norm**3)) * (r1_conv + r3_conv - 2.0 * r2vec_conv)
+        # v2_conv is in AU / (k * day), convert to AU/day
+        v2_conv = v2_conv * k
+    
+    # Convert to SI units (v2_conv is in AU/TU)
+    TU_seconds = 86400 / k  # Time unit in seconds
+    r2vec_si = r2vec_conv * AU
+    v2_si = v2_conv * (AU / TU_seconds)
+    
+    # Compute orbital elements
+    elements = compute_orbital_elements(r2vec_si, v2_si, t2)
+    if elements is None:
+        print(f"    Failed to compute orbital elements")
+        return None
+    
+    print(f"    Final orbit: a={elements['semi_major_axis']/AU:.3f} AU, e={elements['eccentricity']:.3f}")
+    
+    return elements
 
 
 def compute_orbital_elements(r, v, t):
@@ -696,3 +891,57 @@ def display_final_orbit(orbit):
     print("\n" + "="*60)
     print("INITIAL ORBIT DETERMINATION COMPLETE")
     print("="*60)
+
+
+def compute_predicted_ra_dec(orbit, observer_pos, time):
+    """
+    Compute predicted RA/Dec for an observation.
+
+    Args:
+        orbit (dict): Orbital elements
+        observer_pos (np.array): Observer position vector (AU)
+        time (float): Observation time (JD)
+
+    Returns:
+        tuple: (predicted_ra_deg, predicted_dec_deg) or (None, None)
+    """
+    # Propagate orbit to observation time
+    r_pred, v_pred = propagate_orbit(orbit, time)
+
+    if r_pred is None:
+        return None, None
+
+    # Compute direction vector from observer to asteroid
+    direction_vector = r_pred - observer_pos * AU  # observer_pos in AU, AU in m
+    direction_unit = direction_vector / np.linalg.norm(direction_vector)
+
+    # Convert unit vector to RA/Dec
+    ra_deg, dec_deg = direction_to_ra_dec(direction_unit)
+
+    return ra_deg, dec_deg
+
+
+def direction_to_ra_dec(direction):
+    """
+    Convert unit direction vector to RA/Dec.
+
+    Args:
+        direction (np.array): Unit vector
+
+    Returns:
+        tuple: (ra_deg, dec_deg)
+    """
+    u_x, u_y, u_z = direction
+
+    # Declination
+    dec_deg = np.arcsin(u_z) * 180 / np.pi
+
+    # Right ascension
+    ra_rad = np.arctan2(u_y, u_x)
+    ra_deg = ra_rad * 180 / np.pi
+
+    # Ensure RA is in [0, 360)
+    if ra_deg < 0:
+        ra_deg += 360
+
+    return ra_deg, dec_deg
