@@ -92,7 +92,7 @@ def load_asteroid_positions():
     positions = {}
 
     oct_2025_images = ['13OCT2025_0000.png', '14OCT2025_0000.png', '21OCT2025_0000.png',
-                      '23OCT2025_0000.png', '25OCT2025_0001.png']
+                      '23OCT2025_0000.png', '25OCT2025_0001.png', '26NOV2025_0000.png']
 
     for img_file in oct_2025_images:
         if img_file in pixel_positions and 'asteroid' in pixel_positions[img_file]:
@@ -108,15 +108,42 @@ def load_asteroid_positions():
                     # Extract date for display (remove .png and _0000/_0001)
                     date_key = img_file.replace('_0000.png', '').replace('_0001.png', '').replace('OCT2025', 'OCT2025')
 
+                    # Compute Julian Date from date string
+                    if 'OCT' in date_key:
+                        month = 10
+                        day_str, year_str = date_key.split('OCT')
+                    elif 'NOV' in date_key:
+                        month = 11
+                        day_str, year_str = date_key.split('NOV')
+                    else:
+                        continue
+                    
+                    day = int(day_str)
+                    year = int(year_str)
+                    
+                    # Approximate JD calculation
+                    jd = 367 * year - (7 * (year + (month + 9) // 12)) // 4 + (275 * month) // 9 + day + 1721013.5
+
                     positions[date_key] = {
                         'ra_deg': ra_deg,
                         'dec_deg': dec_deg,
                         'ra_sex': ra_sex,
                         'dec_sex': dec_sex,
-                        'pixel': (pixel_x, pixel_y)
+                        'pixel': (pixel_x, pixel_y),
+                        'jd': jd
                     }
 
     return positions
+
+
+def get_asteroid_positions():
+    """
+    Get asteroid positions for orbit determination.
+
+    Returns:
+        dict: Asteroid positions by date
+    """
+    return load_asteroid_positions()
 
 
 def get_reference_star_data():

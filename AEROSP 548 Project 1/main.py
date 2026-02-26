@@ -92,10 +92,11 @@ if __name__ == "__main__":
                 print(f"Pair {img1} / {img2}: Cannot calculate (mapping failed)")
         
         # Run Problem 2: Initial Orbit Determination
-        initial_orbit_determination.run_initial_orbit_determination()
+        asteroid_positions = identify_asteroid.get_asteroid_positions()
+        initial_orbit, inertial_positions = initial_orbit_determination.run_initial_orbit_determination(asteroid_positions)
         
         # Run Problem 3: Precision Orbit Determination
-        precision_orbit_determination.run_precision_orbit_determination()
+        precision_orbit_determination.run_precision_orbit_determination(initial_orbit, inertial_positions)
         
         # Run Problem 4: Identify Asteroid
         identify_asteroid.run_identify_asteroid()
