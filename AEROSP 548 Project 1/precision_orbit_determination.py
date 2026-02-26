@@ -139,8 +139,8 @@ def differential_correction(initial_orbit, observations, max_iter=15, tol=1e-5):
         
         try:
             # np.linalg.solve is much safer for well-conditioned square matrices
-            dx = np.linalg.solve(HTH_damped, HTy)
-        except np.linalg.LinAlgError:
+git commit -m "Add initial orbit propagator"
+except np.linalg.LinAlgError:
             print("  Matrix inversion failed. Stopping correction.")
             break
             
