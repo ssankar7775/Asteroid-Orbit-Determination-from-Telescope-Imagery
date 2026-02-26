@@ -32,6 +32,7 @@ class InteractiveStarPositioner:
         self.image_files = [f for f in os.listdir(image_dir)
                            if f.endswith('.png') and 'diff' not in f and 'visualization' not in f]
         self.image_files.sort()
+        print(f"Images to process: {self.image_files}")
         self.images = {}
         self.load_images()
 
@@ -77,11 +78,15 @@ class InteractiveStarPositioner:
                 'star2': {'ra': '00h 39m 43.61s', 'dec': '-11d 9’ 2.8”', 'pixel': (None, None)},
                 'star3': {'ra': '00h 36m 51.69s', 'dec': '-11d 7’ 38.5”', 'pixel': (None, None)},
                 'star4': {'ra': '00h 37m 0.84s', 'dec': '-11d 24’ 46.8”', 'pixel': (None, None)},
+                'asteroid': {'pixel': (None, None)},
             },
         }
 
         # Load existing pixel positions from CSV
         self.load_existing_positions()
+
+        # Base colors for markers
+        self.base_colors = ['red', 'blue', 'green', 'orange', 'yellow']
 
     def load_images(self):
         """Load all telescope images"""
@@ -106,14 +111,16 @@ class InteractiveStarPositioner:
         else:
             print("No existing pixel_positions.csv found. Starting fresh.")
 
-    def get_pixel_coords_interactive(self, image, title, initial_positions):
+    def get_pixel_coords_interactive(self, image, title, initial_positions, labels, colors):
         """
         Display image with draggable markers for star and asteroid positioning
 
         Args:
             image: Grayscale image array
             title: Window title
-            initial_positions: List of (x, y) tuples for initial marker positions (5 positions: 4 stars + 1 asteroid)
+            initial_positions: List of (x, y) tuples for initial marker positions
+            labels: List of labels for each marker
+            colors: List of colors for each marker
 
         Returns:
             List of final (x, y) positions
@@ -122,26 +129,33 @@ class InteractiveStarPositioner:
         ax.imshow(image, cmap='gray')
         ax.set_title(title)
 
-        # Colors and labels for stars and asteroid
-        colors = ['red', 'blue', 'green', 'orange', 'yellow']
-        labels = ['star1', 'star2', 'star3', 'star4', 'asteroid']
         scatters = []
+        dots = []
+        texts = []
 
         # Create draggable markers
         for i, (x, y) in enumerate(initial_positions):
-            scatter = ax.scatter(x, y, color=colors[i], marker='x', s=150,
-                               label=labels[i], linewidths=3, edgecolors='white')
+            scatter = ax.scatter(x, y, facecolors='none', edgecolors=colors[i], marker='o', s=300,
+                               label=labels[i], linewidths=4, alpha=0.9)
             scatters.append(scatter)
+            # Center dot
+            dot = ax.scatter(x, y, color='black', marker='.', s=20, zorder=10)
+            dots.append(dot)
+            # Add text label below marker
+            text = ax.text(x, y-50, labels[i], color='white', fontsize=10, ha='center', va='top', 
+                         fontweight='bold', fontfamily='monospace', bbox=dict(boxstyle='round,pad=0.2', facecolor=colors[i], alpha=0.8))
+            texts.append(text)
 
         ax.legend(loc='upper right', fontsize=10, framealpha=0.8)
 
         # Draggable marker class
         class DraggableMarker:
-            def __init__(self, scatter, label):
+            def __init__(self, scatter, dot, text, label):
                 self.scatter = scatter
+                self.dot = dot
+                self.text = text
                 self.label = label
                 self.press = None
-                self.background = None
 
                 # Connect event handlers
                 self.cidpress = scatter.figure.canvas.mpl_connect('button_press_event', self.on_press)
@@ -157,8 +171,6 @@ class InteractiveStarPositioner:
                     return
 
                 self.press = (event.xdata, event.ydata)
-                # Store background for fast redraw
-                self.background = self.scatter.figure.canvas.copy_from_bbox(self.scatter.axes.bbox)
 
             def on_release(self, event):
                 self.press = None
@@ -176,29 +188,36 @@ class InteractiveStarPositioner:
 
                 # Update marker position
                 offsets = self.scatter.get_offsets()
-                new_offsets = offsets + [dx, dy]
-                self.scatter.set_offsets(new_offsets)
+                offsets[0, 0] += dx
+                offsets[0, 1] += dy
+                self.scatter.set_offsets(offsets)
+                self.dot.set_offsets(offsets)
+
+                # Update text position
+                pos = offsets[0]
+                self.text.set_position((pos[0], pos[1] - 50))
 
                 # Update press position for next motion
                 self.press = (event.xdata, event.ydata)
 
-                # Fast redraw
-                if self.background is not None:
-                    self.scatter.figure.canvas.restore_region(self.background)
-                    self.scatter.axes.draw_artist(self.scatter)
-                    self.scatter.figure.canvas.blit(self.scatter.axes.bbox)
-                else:
-                    self.scatter.figure.canvas.draw()
+                # Redraw
+                self.scatter.figure.canvas.draw()
 
         # Create draggable markers
-        draggables = [DraggableMarker(scatter, label) for scatter, label in zip(scatters, labels)]
+        draggables = [DraggableMarker(scatter, dot, text, label) for scatter, dot, text, label in zip(scatters, dots, texts, labels)]
 
         # Instructions text
-        instruction_text = ("Drag the colored X markers to the center of each star and asteroid.\n"
-                          "Red=star1, Blue=star2, Green=star3, Orange=star4, Yellow=asteroid\n"
+        color_label_str = ', '.join([f"{color.capitalize()}={label}" for color, label in zip(colors, labels)])
+        instruction_text = (f"Drag the colored circle outline markers (with center dots) to the center of each object.\n"
+                          f"{color_label_str}\n"
+                          "Use the toolbar to zoom/pan for precise positioning.\n"
                           "Close this window when done positioning markers.")
         ax.text(0.02, 0.98, instruction_text, transform=ax.transAxes,
                 fontsize=10, verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+
+        # Enable toolbar for zoom/pan
+        fig.canvas.toolbar_visible = True
+        fig.canvas.toolbar.pan()
 
         plt.tight_layout()
         plt.show()
@@ -213,53 +232,57 @@ class InteractiveStarPositioner:
         print("INTERACTIVE STAR AND ASTEROID POSITIONING TOOL")
         print("="*60)
         print("This tool will help you manually position reference stars and asteroid.")
-        print("For each image, drag the colored markers to the star centers and asteroid.")
+        print("For each image, drag the colored circle outline markers (with center dots) to the center of each object.")
+        print("Use the matplotlib toolbar to zoom and pan for precise positioning.")
         print("Close each window to save and continue to the next image.")
         print("="*60)
 
-        for img_file in self.image_files:
-            if img_file not in self.images:
-                print(f"Warning: {img_file} not found, skipping.")
-                continue
+        try:
+            for img_file in self.image_files:
+                if img_file not in self.images:
+                    print(f"Warning: {img_file} not found, skipping.")
+                    continue
 
-            stars = self.reference_stars[img_file]
+                stars = self.reference_stars[img_file]
+                objects = list(stars.keys())
+                # For 26NOV, exclude asteroid since no asteroid in that image
+                if img_file == '26NOV2025_0000.png':
+                    objects = [o for o in objects if o != 'asteroid']
 
-            # Get initial positions (use existing if available, otherwise detect automatically)
-            initial_positions = []
-            for obj_name in ['star1', 'star2', 'star3', 'star4', 'asteroid']:
-                if stars[obj_name]['pixel'][0] is not None:
-                    # Use existing position
-                    initial_positions.append(stars[obj_name]['pixel'])
-                else:
-                    # Use automatic detection as fallback for stars, center for asteroid
-                    if obj_name == 'asteroid':
-                        # Place asteroid marker near center of image
-                        h, w = self.images[img_file].shape
-                        initial_positions.append((w // 2, h // 2))
+                # Get initial positions (use existing if available, otherwise use default positions)
+                initial_positions = []
+                for obj_name in objects:
+                    if stars[obj_name]['pixel'][0] is not None:
+                        # Use existing position
+                        initial_positions.append(stars[obj_name]['pixel'])
                     else:
-                        # Use automatic detection for stars
-                        detected = self.detect_stars_simple(self.images[img_file])
-                        if len(detected) >= len([p for p in initial_positions if p is not None]) + 1:
-                            x, y = detected[len([p for p in initial_positions if p is not None])][0], detected[len([p for p in initial_positions if p is not None])][1]
-                            initial_positions.append((x, y))
-                        else:
-                            # Fallback position
-                            initial_positions.append((100 + len(initial_positions) * 50, 100))
+                        # Use default position
+                        initial_positions.append((100 + len(initial_positions) * 50, 100))
 
-            print(f"\nPositioning stars and asteroid for: {img_file}")
-            print("Instructions: Drag markers to star centers and asteroid, then close the window.")
+                print(f"\nPositioning for: {img_file}")
+                print(f"Objects: {', '.join(objects)}")
+                print("Instructions: Drag circle outline markers (with center dots) to the center of each object, use zoom/pan for precision, then close the window.")
+                colors = self.base_colors[:len(objects)]
+                # Get user-adjusted positions
+                positions = self.get_pixel_coords_interactive(
+                    self.images[img_file],
+                    f"Position Objects: {img_file}",
+                    initial_positions,
+                    objects,
+                    colors
+                )
 
-            # Get user-adjusted positions
-            positions = self.get_pixel_coords_interactive(
-                self.images[img_file],
-                f"Position Reference Stars and Asteroid: {img_file}",
-                initial_positions
-            )
+                # Save positions
+                for i, obj_name in enumerate(objects):
+                    self.reference_stars[img_file][obj_name]['pixel'] = positions[i]
+                    print(f"  {obj_name}: ({int(positions[i][0])}, {int(positions[i][1])})")
 
-            # Save positions
-            for i, obj_name in enumerate(['star1', 'star2', 'star3', 'star4', 'asteroid']):
-                stars[obj_name]['pixel'] = positions[i]
-                print(f"  {obj_name}: {positions[i]}")
+                # Save after each image to avoid losing work
+                self.save_positions()
+
+        except Exception as e:
+            print(f"Error during positioning: {e}")
+            print("Saving partial results...")
 
         # Save all positions to CSV
         self.save_positions()
@@ -293,6 +316,7 @@ class InteractiveStarPositioner:
         csv_file = 'pixel_positions.csv'
         print(f"\nSaving pixel positions to {csv_file}...")
 
+        saved_count = 0
         with open(csv_file, 'w', newline='') as f:
             writer = csv.writer(f)
             writer.writerow(['image', 'star', 'x', 'y'])
@@ -302,8 +326,9 @@ class InteractiveStarPositioner:
                     if data['pixel'][0] is not None:
                         x, y = data['pixel']
                         writer.writerow([img, star, x, y])
+                        saved_count += 1
 
-        print(f"Positions saved successfully! ({csv_file})")
+        print(f"Positions saved successfully! ({saved_count} positions saved to {csv_file})")
 
 
 def main():
