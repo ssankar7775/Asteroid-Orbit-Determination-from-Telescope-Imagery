@@ -9,16 +9,15 @@ using real telescope images. The process includes:
 4. Asteroid identification by matching orbital elements
 """
 
-import process_telescope_images
+import set_pixel_positions
 import initial_orbit_determination
 import precision_orbit_determination
 import identify_asteroid
-import astrocalcs
 import numpy as np
 
 if __name__ == "__main__":
     # Run Problem 1: Process Telescope Images
-    mappings, reference_stars, asteroids = process_telescope_images.run_process_telescope_images()
+    mappings, reference_stars, asteroids = set_pixel_positions.run_set_pixel_positions()
     
     # Step 1: Compute linear mapping using stars 1, 2, and 3
     print("\n" + "="*60)
@@ -31,7 +30,7 @@ if __name__ == "__main__":
     print("STEP 2: MAPPING VALIDATION USING STAR4")
     print("="*60)
     
-    calculator = astrocalcs.Calculations()
+    calculator = set_pixel_positions.Calculations()
     validation_passed = True
     
     for img_file, stars in reference_stars.items():
