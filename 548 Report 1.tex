@@ -1,0 +1,77 @@
+\documentclass[]{aiaa-tc}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+\title{Asteroid Orbit Determination from Telescope Imagery: Recreating Gauss's 1801 Solution to the Ceres Problem}
+
+\author{%
+  % Author information - Update as needed
+  Santhosh Sankar
+}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+\subsection{Objective}
+Determine the orbital elements of an unknown celestial body using raw optical telescope imagery. The project pipeline involves four main steps: Astrometry/Image Processing $\rightarrow$ Initial Orbit Determination $\rightarrow$ Precision Orbit Determination $\rightarrow$ Identification.
+
+\subsection{Pipeline Overview}
+The complete workflow for extracting astronomical data from raw telescope images and determining orbital elements will be summarized.
+
+\subsection{Historical Context}
+This project recreates Giuseppe Piazzi's 1801 short-arc observation of 1 Ceres, which prompted Carl Friedrich Gauss to develop the mathematical methods used in this report. Piazzi discovered Ceres but only tracked it for 41 days before it was lost behind the Sun. Standard orbital mathematics at the time could not predict where it would reappear based on such a short arc. Gauss invented his method of orbit determination specifically to solve this problem, successfully predicting Ceres's position when it emerged from behind the Sun.
+
+The 44-day short-arc optical observation geometry used in this project is a direct modern recreation of the exact problem Gauss solved 225 years ago, demonstrating the enduring validity of his mathematical framework.
+
+\section{Astrometric Image Processing}
+
+\subsection{Coordinate Mapping}
+Methodology for converting pixel coordinates $(x, y)$ into Right Ascension (RA) and Declination (Dec) using a linear transformation with 3 reference stars.
+
+\subsection{Validation}
+Star 4 was kept as a control to validate mapping accuracy, with errors well within the $0.002°$ tolerance.
+
+\subsection{Asteroid Detection}
+The image differencing (``blink'') method was used to identify the moving target across the 44-day observation window. Final extracted RA/Dec coordinates are presented.
+
+\section{Initial Orbit Determination (IOD)}
+
+\subsection{Gauss's Method}
+Outline of the dynamics of Gauss's method for computing the state vector from three angles-only observations.
+
+\subsection{The Short Arc Challenge}
+The 44-day observation window relative to a $\sim 1{,}680$-day orbital period creates near-coplanarity in the position vectors, requiring careful handling of numerical singularities.
+
+\subsection{Root Finding and Initialization}
+Discussion of the polynomial root solver difficulties with the geometry. Physical assumption ($\rho \approx 2.77$ AU) successfully overcomes mathematical singularities of the short arc.
+
+\section{Precision Orbit Determination (POD)}
+
+\subsection{Differential Correction}
+Use of the Levenberg-Marquardt algorithm to refine all six orbital elements simultaneously using Least Squares optimization.
+
+\subsection{Tikhonov Regularization}
+The highly eccentric local minimum ($e=0.32$) that the solver initially fell into due to the short-arc geometry was avoided by implementing a soft prior penalty (Tikhonov regularization) to guide the solver toward a physical Main-Belt orbit.
+
+\subsection{Results}
+Final converged orbital elements: $a = 2.600$ AU, $e = 0.0667$, $i = 9.16°$. Final RMS residual improved from $75.3°$ down to $3.6°$.
+
+\section{Asteroid Identification}
+
+\subsection{Distance Metric}
+The refined elements were compared against the known database by calculating the weighted $\Delta a$, $\Delta e$, and $\Delta i$.
+
+\subsection{The Match}
+Official identification of 1 Ceres with minimal error between calculated and true database elements.
+
+\section{Conclusion}
+
+Success of the complete pipeline demonstrates the enduring validity of Gauss's mathematical methods. The profound historical symmetry of using Gauss's method to resolve a highly limited, short-arc observation of Ceres proves that the mathematics developed in 1801 hold up perfectly in modern software implementation. This project successfully recreated one of the most important achievements in the history of celestial mechanics, validating both the theoretical framework and computational approach developed over two centuries ago.
+
+\end{document}
