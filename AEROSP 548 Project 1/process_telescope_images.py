@@ -235,6 +235,7 @@ def run_process_telescope_images():
 
     # Step 1: Load pixel positions from CSV if available
     csv_file = 'pixel_positions.csv'
+    loaded_count = 0
     if os.path.exists(csv_file):
         print(f"Loading pixel positions from {csv_file}...")
         with open(csv_file, 'r') as f:
@@ -244,9 +245,24 @@ def run_process_telescope_images():
                 if img in reference_stars:
                     if star in reference_stars[img]:
                         reference_stars[img][star]['pixel'] = (x, y)
+                        loaded_count += 1
                     elif star == 'asteroid':
                         # Add asteroid entry if it doesn't exist
                         reference_stars[img][star] = {'pixel': (x, y)}
+                        loaded_count += 1
+        print(f"Loaded {loaded_count} pixel positions from CSV.")
+
+        # Validate that required stars are loaded
+        missing = []
+        for img in processor.image_files:
+            for star in ['star1', 'star2', 'star3']:
+                if reference_stars[img][star]['pixel'][0] is None:
+                    missing.append(f"{img}:{star}")
+        if missing:
+            print(f"Warning: Missing pixel positions for: {missing}")
+            print("Run set_pixel_positions.py to set them manually.")
+        else:
+            print("All required star positions loaded successfully.")
 
     # Step 2: Interactive star positioning (if needed)
     need_interactive = False
@@ -362,6 +378,19 @@ def run_process_telescope_images():
                     x, y = pixel
                     exclude_regions.append((x, y, 20))  # 20-pixel exclusion radius
         
+        # Check if asteroid position is manually set in CSV for img2
+        manual_pos = None
+        if img2 in reference_stars and 'asteroid' in reference_stars[img2]:
+            px, py = reference_stars[img2]['asteroid']['pixel']
+            if px is not None and py is not None:
+                manual_pos = (px, py)
+                print(f"  {img1}/{img2}: Using manually set asteroid position ({px}, {py})")
+        
+        if manual_pos:
+            asteroids[pair] = manual_pos
+            asteroid_candidates[pair] = []  # No candidates needed
+            continue
+        
         # Detect asteroid candidates
         candidates = processor.detect_asteroid_from_diff(
             diff_images[pair], 
@@ -376,11 +405,13 @@ def run_process_telescope_images():
             print(f"  {img1}/{img2}: No asteroid candidates detected")
             continue
         
+        print(f"  {img1}/{img2}: Found {len(candidates)} candidates: {[(x, y, round(b,1), round(a,1)) for x,y,b,a in candidates]}")
+        
         # For first two pairs, use brightest candidate
         if i < 2:
             ast_x, ast_y, brightness, area = candidates[0]
             asteroids[pair] = (ast_x, ast_y)
-            print(f"  {img1}/{img2}: Asteroid at ({ast_x}, {ast_y}) [brightness: {brightness:.1f}]")
+            print(f"  {img1}/{img2}: Selected brightest at ({ast_x}, {ast_y}) [brightness: {brightness:.1f}]")
         else:
             # For third pair, use motion prediction to select correct candidate
             selected_pos = select_asteroid_by_motion_prediction(

@@ -1,323 +1,601 @@
 """
-Interactive Pixel Position Setter for Reference Stars and Asteroid
-
-This script allows you to manually set pixel positions for reference stars (star1-star4)
-and the asteroid in each telescope image by dragging markers to the center of each object.
-
-Usage:
-    python set_pixel_positions.py
-
-The script will:
-1. Load each telescope image
-2. Display draggable markers for star1 (red), star2 (blue), star3 (green), star4 (orange), asteroid (yellow)
-3. Allow you to drag markers to correct positions
-4. Save all positions to pixel_positions.csv when done
-
-Controls:
-- Drag markers to position them over star centers and asteroid
-- Close the window to save and move to next image
-- The script will process all images sequentially
+PROBLEM 1: PROCESS TELESCOPE IMAGES & SET PIXEL POSITIONS
+Consolidated module for processing telescope images, detecting reference stars, 
+and measuring asteroid positions. Includes image processing, star detection, 
+and coordinate transformations.
 """
 
 import os
 import csv
+import cv2
 import numpy as np
 import matplotlib.pyplot as plt
-import cv2
+from pathlib import Path
 
-class InteractiveStarPositioner:
-    def __init__(self, image_dir='asteroid_images'):
+# ============================================================================
+# SECTION 1: COORDINATE TRANSFORMATIONS & CALCULATIONS
+# ============================================================================
+
+class Calculations:
+    """Astrodynamics calculations for coordinate transformations."""
+    
+    @staticmethod
+    def parse_ra_dec(ra_str, dec_str):
+        """
+        Convert sexagesimal RA/Dec strings to decimal degrees.
+        RA format: "00h 50m 07.6s"
+        Dec format: "-10d 38' 40""
+        """
+        # Parse RA: hours, minutes, seconds -> convert to degrees
+        ra_parts = ra_str.replace('h', '').replace('m', '').replace('s', '').split()
+        hours = float(ra_parts[0])
+        minutes = float(ra_parts[1])
+        seconds = float(ra_parts[2])
+        ra_deg = (hours + minutes/60 + seconds/3600) * 15
+        
+        # Parse Dec: degrees, minutes, seconds -> convert to decimal degrees
+        dec_parts = dec_str.replace('d', '').replace("'", '').replace('"', '').split()
+        degrees = float(dec_parts[0])
+        minutes = float(dec_parts[1])
+        seconds = float(dec_parts[2])
+        sign = -1 if '-' in dec_str else 1
+        dec_deg = sign * (abs(degrees) + minutes/60 + seconds/3600)
+        
+        return ra_deg, dec_deg
+
+    @staticmethod
+    def compute_mapping(stars):
+        """
+        Compute affine pixel-to-RA/Dec transformation.
+        Uses least-squares fitting with stars 1-3 as calibration.
+        Star4 is excluded and used for validation in later steps.
+        """
+        pixels, ras, decs = [], [], []
+        
+        # Collect calibration stars (star1, star2, star3)
+        for star_name, star_data in stars.items():
+            if star_name in ['star4', 'asteroid'] or star_data['pixel'][0] is None:
+                continue
+            if 'XX' not in star_data['ra']:  # Skip if RA is placeholder
+                try:
+                    ra, dec = Calculations.parse_ra_dec(star_data['ra'], star_data['dec'])
+                    # Convert pixel y to image coordinates (negate for proper transformation)
+                    pixels.append([star_data['pixel'][0], -star_data['pixel'][1], 1])
+                    ras.append(ra)
+                    decs.append(dec)
+                except ValueError:
+                    continue
+        
+        if len(pixels) < 2:
+            return None
+        
+        # Convert to numpy arrays
+        pixels_np = np.array(pixels)
+        ras_np = np.array(ras)
+        decs_np = np.array(decs)
+        
+        # Least-squares fit: pixel_coords -> RA/Dec
+        coeffs_ra = np.linalg.lstsq(pixels_np, ras_np, rcond=None)[0]
+        coeffs_dec = np.linalg.lstsq(pixels_np, decs_np, rcond=None)[0]
+        
+        return {'coeffs_ra': coeffs_ra, 'coeffs_dec': coeffs_dec}
+
+    @staticmethod
+    def pixel_to_ra_dec(pixel_x, pixel_y, mapping):
+        """
+        Convert pixel coordinates to RA/Dec using computed mapping.
+        """
+        if mapping is None:
+            return None, None
+        ra = mapping['coeffs_ra'][0] * pixel_x + mapping['coeffs_ra'][1] * (-pixel_y) + mapping['coeffs_ra'][2]
+        dec = mapping['coeffs_dec'][0] * pixel_x + mapping['coeffs_dec'][1] * (-pixel_y) + mapping['coeffs_dec'][2]
+        return ra, dec
+
+    @staticmethod
+    def degrees_to_sexagesimal(ra_deg, dec_deg):
+        """
+        Convert RA/Dec in decimal degrees back to sexagesimal format.
+        Useful for displaying results and comparisons.
+        """
+        # RA: convert to hours:minutes:seconds
+        hours = ra_deg / 15
+        h = int(hours)
+        m = int((hours - h) * 60)
+        s = (hours - h - m/60) * 3600
+        ra_str = f"{h:02d}h {m:02d}m {s:.2f}s"
+        
+        # Dec: convert to degrees:minutes:seconds
+        d = int(dec_deg)
+        m_dec = int((abs(dec_deg) - abs(d)) * 60)
+        s_dec = ((abs(dec_deg) - abs(d)) - m_dec/60) * 3600
+        sign = '+' if dec_deg >= 0 else '-'
+        dec_str = f"{sign}{abs(d):02d}d {m_dec:02d}' {s_dec:.1f}\""
+        
+        return ra_str, dec_str
+
+
+# ============================================================================
+# SECTION 2: IMAGE PROCESSING & DETECTION
+# ============================================================================
+
+class ImageProcessor:
+    """
+    Process telescope images for star and asteroid detection.
+    Includes thresholding, contour analysis, and visualization.
+    """
+    
+    def __init__(self, image_dir):
+        """Initialize with directory of telescope images."""
         self.image_dir = image_dir
-        # Only load original telescope images
-        self.image_files = [f for f in os.listdir(image_dir)
-                           if f.endswith('.png') and 'diff' not in f and 'visualization' not in f]
-        self.image_files.sort()
+        # Load only original images (exclude diff and visualization files)
+        self.image_files = sorted([f for f in os.listdir(image_dir) 
+                                  if f.endswith('.png') and 'diff' not in f and 'visualization' not in f])
         self.images = {}
-        self.load_images()
+        self._load_images()
 
-        # Reference stars and asteroid data structure
-        self.reference_stars = {
-            '13OCT2025_0000.png': {
-                'star1': {'ra': '00h 50m 07.6s', 'dec': '-10d 38’ 40”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 47m 50.29s', 'dec': '-10d 54’ 15.1”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 49m 34.66s', 'dec': '-10d 57’ 40.9”', 'pixel': (None, None)},
-                'asteroid': {'pixel': (None, None)},
-            },
-            '14OCT2025_0000.png': {
-                'star1': {'ra': '00h 50m 07.6s', 'dec': '-10d 38’ 40”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 47m 50.29s', 'dec': '-10d 54’ 15.1”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 49m 34.29s', 'dec': '-10d 57’ 40.9”', 'pixel': (None, None)},
-                'asteroid': {'pixel': (None, None)},
-            },
-            '21OCT2025_0000.png': {
-                'star1': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 45m 34.18s', 'dec': '-11d 5’ 42.4”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 46m 13.75s', 'dec': '-11d 27’ 8.6”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 46m 56.25s', 'dec': '-11d 09’ 46.5”', 'pixel': (None, None)},
-                'asteroid': {'pixel': (None, None)},
-            },
-            '23OCT2025_0000.png': {
-                'star1': {'ra': '00h 44m 11.4s', 'dec': '-10d 36’ 34.0”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 45m 34.18s', 'dec': '-11d 5’ 42.4”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 46m 13.75s', 'dec': '-11d 27’ 8.6”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 46m 58.29s', 'dec': '-11d 09’ 46.5”', 'pixel': (None, None)},
-                'asteroid': {'pixel': (None, None)},
-            },
-            '25OCT2025_0001.png': {
-                'star1': {'ra': '00h 38m 33.20s', 'dec': '-10d 41’ 24.2”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 39m 43.61s', 'dec': '-11d 9’ 2.8”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 36m 51.69s', 'dec': '-11d 7’ 38.5”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 37m 1.05s', 'dec': '-11d 24’ 46.8”', 'pixel': (None, None)},
-                'asteroid': {'pixel': (None, None)},
-            },
-            '26NOV2025_0000.png': {
-                'star1': {'ra': '00h 38m 33.20s', 'dec': '-10d 41’ 24.2”', 'pixel': (None, None)},
-                'star2': {'ra': '00h 39m 43.61s', 'dec': '-11d 9’ 2.8”', 'pixel': (None, None)},
-                'star3': {'ra': '00h 36m 51.69s', 'dec': '-11d 7’ 38.5”', 'pixel': (None, None)},
-                'star4': {'ra': '00h 37m 0.84s', 'dec': '-11d 24’ 46.8”', 'pixel': (None, None)},
-            },
-        }
-
-        # Load existing pixel positions from CSV
-        self.load_existing_positions()
-
-    def load_images(self):
-        """Load all telescope images"""
+    def _load_images(self):
+        """Load all telescope images as grayscale."""
         for file in self.image_files:
             img_path = os.path.join(self.image_dir, file)
-            img = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
-            self.images[file] = img
-            print(f"Loaded {file}: shape {img.shape}")
+            self.images[file] = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
 
-    def load_existing_positions(self):
-        """Load existing pixel positions from CSV file"""
-        csv_file = 'pixel_positions.csv'
-        if os.path.exists(csv_file):
-            print(f"Loading existing pixel positions from {csv_file}...")
-            with open(csv_file, 'r') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    img, star, x, y = row['image'], row['star'], float(row['x']), float(row['y'])
-                    if img in self.reference_stars and star in self.reference_stars[img]:
-                        self.reference_stars[img][star]['pixel'] = (x, y)
-            print("Existing positions loaded.")
-        else:
-            print("No existing pixel_positions.csv found. Starting fresh.")
-
-    def get_pixel_coords_interactive(self, image, title, initial_positions):
+    def detect_stars(self, image, num_stars=10, threshold=50):
         """
-        Display image with draggable markers for star and asteroid positioning
-
-        Args:
-            image: Grayscale image array
-            title: Window title
-            initial_positions: List of (x, y) tuples for initial marker positions (5 positions: 4 stars + 1 asteroid)
-
-        Returns:
-            List of final (x, y) positions
+        Detect bright stars in image using thresholding and contour analysis.
+        Returns top brightest point sources detected.
         """
-        fig, ax = plt.subplots(figsize=(12, 8))
-        ax.imshow(image, cmap='gray')
-        ax.set_title(title)
-
-        # Colors and labels for stars and asteroid
-        colors = ['red', 'blue', 'green', 'orange', 'yellow']
-        labels = ['star1', 'star2', 'star3', 'star4', 'asteroid']
-        scatters = []
-
-        # Create draggable markers
-        for i, (x, y) in enumerate(initial_positions):
-            scatter = ax.scatter(x, y, color=colors[i], marker='x', s=150,
-                               label=labels[i], linewidths=3, edgecolors='white')
-            scatters.append(scatter)
-
-        ax.legend(loc='upper right', fontsize=10, framealpha=0.8)
-
-        # Draggable marker class
-        class DraggableMarker:
-            def __init__(self, scatter, label):
-                self.scatter = scatter
-                self.label = label
-                self.press = None
-                self.background = None
-
-                # Connect event handlers
-                self.cidpress = scatter.figure.canvas.mpl_connect('button_press_event', self.on_press)
-                self.cidrelease = scatter.figure.canvas.mpl_connect('button_release_event', self.on_release)
-                self.cidmotion = scatter.figure.canvas.mpl_connect('motion_notify_event', self.on_motion)
-
-            def on_press(self, event):
-                if event.inaxes != self.scatter.axes:
-                    return
-
-                contains, _ = self.scatter.contains(event)
-                if not contains:
-                    return
-
-                self.press = (event.xdata, event.ydata)
-                # Store background for fast redraw
-                self.background = self.scatter.figure.canvas.copy_from_bbox(self.scatter.axes.bbox)
-
-            def on_release(self, event):
-                self.press = None
-                self.scatter.figure.canvas.draw()
-
-            def on_motion(self, event):
-                if self.press is None:
-                    return
-                if event.inaxes != self.scatter.axes:
-                    return
-
-                # Calculate new position
-                dx = event.xdata - self.press[0]
-                dy = event.ydata - self.press[1]
-
-                # Update marker position
-                offsets = self.scatter.get_offsets()
-                new_offsets = offsets + [dx, dy]
-                self.scatter.set_offsets(new_offsets)
-
-                # Update press position for next motion
-                self.press = (event.xdata, event.ydata)
-
-                # Fast redraw
-                if self.background is not None:
-                    self.scatter.figure.canvas.restore_region(self.background)
-                    self.scatter.axes.draw_artist(self.scatter)
-                    self.scatter.figure.canvas.blit(self.scatter.axes.bbox)
-                else:
-                    self.scatter.figure.canvas.draw()
-
-        # Create draggable markers
-        draggables = [DraggableMarker(scatter, label) for scatter, label in zip(scatters, labels)]
-
-        # Instructions text
-        instruction_text = ("Drag the colored X markers to the center of each star and asteroid.\n"
-                          "Red=star1, Blue=star2, Green=star3, Orange=star4, Yellow=asteroid\n"
-                          "Close this window when done positioning markers.")
-        ax.text(0.02, 0.98, instruction_text, transform=ax.transAxes,
-                fontsize=10, verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
-
-        plt.tight_layout()
-        plt.show()
-
-        # Get final positions
-        positions = [scatter.get_offsets()[0] for scatter in scatters]
-        return [(int(x), int(y)) for x, y in positions]
-
-    def run_interactive_positioning(self):
-        """Run the interactive positioning for all images"""
-        print("\n" + "="*60)
-        print("INTERACTIVE STAR AND ASTEROID POSITIONING TOOL")
-        print("="*60)
-        print("This tool will help you manually position reference stars and asteroid.")
-        print("For each image, drag the colored markers to the star centers and asteroid.")
-        print("Close each window to save and continue to the next image.")
-        print("="*60)
-
-        for img_file in self.image_files:
-            if img_file not in self.images:
-                print(f"Warning: {img_file} not found, skipping.")
-                continue
-
-            stars = self.reference_stars[img_file]
-
-            # Get initial positions (use existing if available, otherwise detect automatically)
-            initial_positions = []
-            for obj_name in ['star1', 'star2', 'star3', 'star4', 'asteroid']:
-                if stars[obj_name]['pixel'][0] is not None:
-                    # Use existing position
-                    initial_positions.append(stars[obj_name]['pixel'])
-                else:
-                    # Use automatic detection as fallback for stars, center for asteroid
-                    if obj_name == 'asteroid':
-                        # Place asteroid marker near center of image
-                        h, w = self.images[img_file].shape
-                        initial_positions.append((w // 2, h // 2))
-                    else:
-                        # Use automatic detection for stars
-                        detected = self.detect_stars_simple(self.images[img_file])
-                        if len(detected) >= len([p for p in initial_positions if p is not None]) + 1:
-                            x, y = detected[len([p for p in initial_positions if p is not None])][0], detected[len([p for p in initial_positions if p is not None])][1]
-                            initial_positions.append((x, y))
-                        else:
-                            # Fallback position
-                            initial_positions.append((100 + len(initial_positions) * 50, 100))
-
-            print(f"\nPositioning stars and asteroid for: {img_file}")
-            print("Instructions: Drag markers to star centers and asteroid, then close the window.")
-
-            # Get user-adjusted positions
-            positions = self.get_pixel_coords_interactive(
-                self.images[img_file],
-                f"Position Reference Stars and Asteroid: {img_file}",
-                initial_positions
-            )
-
-            # Save positions
-            for i, obj_name in enumerate(['star1', 'star2', 'star3', 'star4', 'asteroid']):
-                stars[obj_name]['pixel'] = positions[i]
-                print(f"  {obj_name}: {positions[i]}")
-
-        # Save all positions to CSV
-        self.save_positions()
-        print("\n" + "="*60)
-        print("POSITIONING COMPLETE!")
-        print("All star and asteroid positions saved to pixel_positions.csv")
-        print("="*60)
-
-    def detect_stars_simple(self, image, num_stars=4):
-        """Simple star detection for initial positioning"""
-        _, thresh = cv2.threshold(image, 50, 255, cv2.THRESH_BINARY)
+        # Threshold to isolate bright objects
+        _, thresh = cv2.threshold(image, threshold, 255, cv2.THRESH_BINARY)
+        
+        # Find contours of bright regions
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
+        
         stars = []
         for cnt in contours:
+            # Calculate centroid of each contour (bright region)
             M = cv2.moments(cnt)
             if M['m00'] != 0:
                 cx = int(M['m10'] / M['m00'])
                 cy = int(M['m01'] / M['m00'])
                 area = cv2.contourArea(cnt)
+                
+                # Calculate brightness as mean intensity near centroid
                 y1, y2 = max(0, cy-2), min(image.shape[0], cy+3)
                 x1, x2 = max(0, cx-2), min(image.shape[1], cx+3)
                 brightness = np.mean(image[y1:y2, x1:x2])
+                
                 stars.append((cx, cy, brightness, area))
-
+        
+        # Sort by brightness and return top num_stars
         stars.sort(key=lambda x: x[2], reverse=True)
         return stars[:num_stars]
 
-    def save_positions(self):
-        """Save all pixel positions to CSV"""
-        csv_file = 'pixel_positions.csv'
-        print(f"\nSaving pixel positions to {csv_file}...")
+    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None, max_candidates=5):
+        """
+        Detect asteroid candidate from difference image.
+        Excludes regions around known reference stars.
+        """
+        # Threshold difference image
+        _, thresh = cv2.threshold(diff_image, threshold, 255, cv2.THRESH_BINARY)
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        
+        candidates = []
+        for cnt in contours:
+            # Calculate centroid of each detected region
+            M = cv2.moments(cnt)
+            if M['m00'] != 0:
+                cx = int(M['m10'] / M['m00'])
+                cy = int(M['m01'] / M['m00'])
+                area = cv2.contourArea(cnt)
+                
+                # Calculate brightness
+                y1, y2 = max(0, cy-2), min(diff_image.shape[0], cy+3)
+                x1, x2 = max(0, cx-2), min(diff_image.shape[1], cx+3)
+                brightness = np.mean(diff_image[y1:y2, x1:x2])
+                
+                candidates.append((cx, cy, brightness, area))
+        
+        # Filter: exclude detection regions near reference stars
+        if exclude_regions:
+            filtered = []
+            for cx, cy, brightness, area in candidates:
+                # Check if candidate is far enough from any reference star
+                is_reference = any(np.sqrt((cx - sx)**2 + (cy - sy)**2) < sr 
+                                 for sx, sy, sr in exclude_regions)
+                if not is_reference:
+                    filtered.append((cx, cy, brightness, area))
+            candidates = filtered
+        
+        # Return brightest candidates
+        candidates.sort(key=lambda x: x[2], reverse=True)
+        return candidates[:max_candidates]
 
-        with open(csv_file, 'w', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow(['image', 'star', 'x', 'y'])
+    def get_pixel_coords_draggable(self, image, title, initial_positions):
+        """
+        Interactive interface for manual star position adjustment.
+        Display image with draggable markers for visual refinement.
+        """
+        fig, ax = plt.subplots(figsize=(10, 8))
+        ax.imshow(image, cmap='gray')
+        ax.set_title(title + " - Drag the X markers to star positions")
+        
+        # Create draggable markers for each star
+        colors = ['red', 'blue', 'green', 'orange']
+        labels = ['star1', 'star2', 'star3', 'star4']
+        scatters = []
+        for i, (x, y) in enumerate(initial_positions):
+            scatter = ax.scatter(x, y, color=colors[i], marker='x', s=100, label=labels[i])
+            scatters.append(scatter)
+        ax.legend()
+        
+        class DraggableScatter:
+            """Inner class to handle dragging of scatter points."""
+            def __init__(self, scatter):
+                self.scatter = scatter
+                self.press = None
+                self.cidpress = scatter.figure.canvas.mpl_connect('button_press_event', self.on_press)
+                self.cidrelease = scatter.figure.canvas.mpl_connect('button_release_event', self.on_release)
+                self.cidmotion = scatter.figure.canvas.mpl_connect('motion_notify_event', self.on_motion)
+            
+            def on_press(self, event):
+                """Handle mouse press to start dragging."""
+                if event.inaxes != self.scatter.axes or not self.scatter.contains(event)[0]:
+                    return
+                self.press = (event.xdata, event.ydata)
+            
+            def on_release(self, event):
+                """Handle mouse release to end dragging."""
+                self.press = None
+                self.scatter.figure.canvas.draw()
+            
+            def on_motion(self, event):
+                """Handle mouse motion to drag marker."""
+                if self.press is None or event.inaxes != self.scatter.axes:
+                    return
+                dx, dy = event.xdata - self.press[0], event.ydata - self.press[1]
+                offsets = self.scatter.get_offsets()
+                self.scatter.set_offsets(offsets + [dx, dy])
+                self.press = (event.xdata, event.ydata)
+                self.scatter.figure.canvas.draw()
+        
+        # Create draggable handlers for each scatter plot
+        draggables = [DraggableScatter(s) for s in scatters]
+        plt.show()
+        
+        # Return final positions
+        return [(int(x), int(y)) for x, y in [s.get_offsets()[0] for s in scatters]]
 
-            for img, stars in self.reference_stars.items():
-                for star, data in stars.items():
-                    if data['pixel'][0] is not None:
-                        x, y = data['pixel']
-                        writer.writerow([img, star, x, y])
+    def visualize_detection(self, pair, diff_image, asteroid_pos, reference_stars, save_path=None):
+        """
+        Visualize asteroid detection results in 3-panel view.
+        Shows image 1, image 2, and difference image with detections.
+        """
+        img1, img2 = pair
+        fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 6))
+        fig.suptitle(f"Asteroid Detection: {img1} vs {img2}", fontsize=14)
+        
+        # Display images
+        ax1.imshow(self.images[img1], cmap='gray')
+        ax1.set_title(img1)
+        ax2.imshow(self.images[img2], cmap='gray')
+        ax2.set_title(img2)
+        ax3.imshow(diff_image, cmap='gray')
+        ax3.set_title("Difference Image")
+        
+        # Mark reference stars on first two images
+        colors = {'star1': 'red', 'star2': 'blue', 'star3': 'green', 'star4': 'orange'}
+        for star_name, color in colors.items():
+            if star_name in reference_stars.get(img1, {}) and reference_stars[img1][star_name]['pixel'][0]:
+                x, y = reference_stars[img1][star_name]['pixel']
+                ax1.scatter(x, y, color=color, marker='x', s=100, label=star_name)
+            if star_name in reference_stars.get(img2, {}) and reference_stars[img2][star_name]['pixel'][0]:
+                x, y = reference_stars[img2][star_name]['pixel']
+                ax2.scatter(x, y, color=color, marker='x', s=100, label=star_name)
+        
+        # Mark detected asteroid on difference image
+        if asteroid_pos[0] is not None:
+            ax3.scatter(asteroid_pos[0], asteroid_pos[1], color='yellow', marker='o', s=200, 
+                       label='Asteroid', edgecolors='red', linewidths=2)
+        
+        ax1.legend(loc='upper right', fontsize=8)
+        ax2.legend(loc='upper right', fontsize=8)
+        ax3.legend(loc='upper right', fontsize=8)
+        plt.tight_layout()
+        
+        if save_path:
+            plt.savefig(save_path, dpi=150, bbox_inches='tight')
+            plt.close(fig)
+            print(f"Saved visualization to {save_path}")
+        else:
+            plt.show(block=True)
 
-        print(f"Positions saved successfully! ({csv_file})")
+
+# ============================================================================
+# SECTION 3: ASTEROID DETECTION WITH MOTION PREDICTION
+# ============================================================================
+
+def _parse_date(date_str):
+    """Extract month, day, year from date string like '13OCT2025'."""
+    if 'OCT' in date_str:
+        return 10, int(date_str.split('OCT')[0]), 2025
+    elif 'NOV' in date_str:
+        return 11, int(date_str.split('NOV')[0]), 2025
+    return None
 
 
-def main():
-    """Main function to run the interactive positioning tool"""
-    print("Starting Interactive Star and Asteroid Positioning Tool...")
+def _jd_from_date(month, day, year):
+    """Calculate Julian Date from calendar date."""
+    return 367 * year - (7 * (year + (month + 9) // 12)) // 4 + (275 * month) // 9 + day + 1721013.5
 
-    # Configure matplotlib
-    import matplotlib
-    matplotlib.use('TkAgg')  # Use Tkinter backend for interactive plots
 
-    # Create positioner and run
-    positioner = InteractiveStarPositioner()
-    positioner.run_interactive_positioning()
+def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, reference_stars, calculator):
+    """
+    Select asteroid candidate for third pair using motion prediction.
+    Validates asteroid position consistency across multiple observations.
+    
+    Strategy:
+    1. Extract positions from first two image pairs
+    2. Calculate observation times (Julian Dates)
+    3. Compute velocity from first two observations
+    4. Predict position in third image
+    5. Find candidate closest to prediction
+    6. Validate velocity consistency
+    """
+    img1, img2 = pair
+    pairs_list = list(previous_asteroids.keys())
+    
+    if len(pairs_list) < 2:
+        return None
+    
+    # Step 1: Get positions from previous pairs
+    pair1, pair2 = pairs_list[0], pairs_list[1]
+    pos1, pos2 = previous_asteroids[pair1], previous_asteroids[pair2]
+    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[0]])
+    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[0]])
+    if ra1 is None or ra2 is None:
+        return None
+    
+    # Step 2: Extract observation times
+    date1_str, date2_str = pair1[0].split('_')[0], pair2[0].split('_')[0]
+    date3_str = img2.split('_')[0]
+    dates = [_parse_date(d) for d in [date1_str, date2_str, date3_str]]
+    if None in dates:
+        return None
+    
+    # Step 3: Calculate velocities from first two observations
+    jd1 = _jd_from_date(*dates[0])
+    jd2 = _jd_from_date(*dates[1])
+    jd3 = _jd_from_date(*dates[2])
+    dt12, dt23 = jd2 - jd1, jd3 - jd2
+    if dt12 <= 0 or dt23 <= 0:
+        return None
+    
+    ra_vel = (ra2 - ra1) / dt12
+    dec_vel = (dec2 - dec1) / dt12
+    pred_ra = ra2 + ra_vel * dt23
+    pred_dec = dec2 + dec_vel * dt23
+    print(f"    Motion: RA_vel={ra_vel:.6f}°/day, Dec_vel={dec_vel:.6f}°/day")
+    
+    # Step 4: Convert predicted RA/Dec to pixel coordinates
+    mapping = mappings[img2]
+    if mapping is None:
+        return None
+    a, b, c = mapping['coeffs_ra']
+    d, e, f = mapping['coeffs_dec']
+    A = np.array([[a, -b], [d, -e]])
+    B = np.array([pred_ra - c, pred_dec - f])
+    try:
+        x, y = np.linalg.solve(A, B)
+        pred_x, pred_y = x, y
+    except np.linalg.LinAlgError:
+        return None
+    
+    # Step 5: Find candidate closest to prediction
+    min_dist = float('inf')
+    best_candidate = None
+    for cand_x, cand_y, brightness, area in candidates:
+        dist = np.sqrt((cand_x - pred_x)**2 + (cand_y - pred_y)**2)
+        if dist < min_dist:
+            min_dist, best_candidate = dist, (cand_x, cand_y)
+    
+    # Step 6: Validate velocity consistency
+    if min_dist < 200:
+        ra3, dec3 = calculator.pixel_to_ra_dec(best_candidate[0], best_candidate[1], mappings[img2])
+        if ra3 is not None and dec3 is not None:
+            vel_ra_check = (ra3 - ra2) / dt23
+            vel_dec_check = (dec3 - dec2) / dt23
+            if abs(vel_ra_check - ra_vel) < 0.2 and abs(vel_dec_check - dec_vel) < 0.2:
+                print(f"    Selected: {best_candidate} (distance={min_dist:.1f} px, velocity consistent)")
+                return best_candidate
+    
+    return None
+
+
+# ============================================================================
+# SECTION 4: MAIN PIPELINE
+# ============================================================================
+
+def run_set_pixel_positions():
+    """
+    Main pipeline to process telescope images and set pixel positions.
+    
+    Pipeline Steps:
+    1. Load reference star catalog (RA/Dec coordinates)
+    2. Load or interactively mark pixel positions of reference stars
+    3. Compute affine pixel-to-RA/Dec transformations
+    4. Validate using star4 as independent check
+    5. Create difference images for asteroid detection
+    6. Detect asteroid positions using motion prediction
+    7. Save all positions to CSV
+    
+    Returns:
+        tuple: (mappings, reference_stars, asteroids) - calibration data and detections
+    """
+    print("\n" + "="*70)
+    print("PROBLEM 1: PROCESS TELESCOPE IMAGES & SET PIXEL POSITIONS")
+    print("="*70)
+    
+    image_dir = 'asteroid_images'
+    processor = ImageProcessor(image_dir)
+    calculator = Calculations()
+    
+    # Step 1: Load reference star catalog with known RA/Dec
+    print("\nStep 1: Load reference star catalog...")
+    reference_stars = {
+        '13OCT2025_0000.png': {
+            'star1': {'ra': '00h 50m 07.6s', 'dec': "-10d 38' 40\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 44m 11.4s', 'dec': "-10d 36' 34.0\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 47m 50.29s', 'dec': "-10d 54' 15.1\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 49m 34.66s', 'dec': "-10d 57' 40.9\"", 'pixel': (None, None)},
+        },
+        '14OCT2025_0000.png': {
+            'star1': {'ra': '00h 50m 07.6s', 'dec': "-10d 38' 40\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 44m 11.4s', 'dec': "-10d 36' 34.0\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 47m 50.29s', 'dec': "-10d 54' 15.1\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 49m 34.29s', 'dec': "-10d 57' 40.9\"", 'pixel': (None, None)},
+        },
+        '21OCT2025_0000.png': {
+            'star1': {'ra': '00h 44m 11.4s', 'dec': "-10d 36' 34.0\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 45m 34.18s', 'dec': "-11d 5' 42.4\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 46m 13.75s', 'dec': "-11d 27' 8.6\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 46m 56.25s', 'dec': "-11d 09' 46.5\"", 'pixel': (None, None)},
+        },
+        '23OCT2025_0000.png': {
+            'star1': {'ra': '00h 44m 11.4s', 'dec': "-10d 36' 34.0\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 45m 34.18s', 'dec': "-11d 5' 42.4\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 46m 13.75s', 'dec': "-11d 27' 8.6\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 46m 58.29s', 'dec': "-11d 09' 46.5\"", 'pixel': (None, None)},
+        },
+        '25OCT2025_0001.png': {
+            'star1': {'ra': '00h 38m 33.20s', 'dec': "-10d 41' 24.2\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 39m 43.61s', 'dec': "-11d 9' 2.8\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 36m 51.69s', 'dec': "-11d 7' 38.5\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 37m 1.05s', 'dec': "-11d 24' 46.8\"", 'pixel': (None, None)},
+        },
+        '26NOV2025_0000.png': {
+            'star1': {'ra': '00h 38m 33.20s', 'dec': "-10d 41' 24.2\"", 'pixel': (None, None)},
+            'star2': {'ra': '00h 39m 43.61s', 'dec': "-11d 9' 2.8\"", 'pixel': (None, None)},
+            'star3': {'ra': '00h 36m 51.69s', 'dec': "-11d 7' 38.5\"", 'pixel': (None, None)},
+            'star4': {'ra': '00h 37m 0.84s', 'dec': "-11d 24' 46.8\"", 'pixel': (None, None)},
+        },
+    }
+    
+    pairs = [
+        ('13OCT2025_0000.png', '14OCT2025_0000.png'),
+        ('21OCT2025_0000.png', '23OCT2025_0000.png'),
+        ('25OCT2025_0001.png', '26NOV2025_0000.png')
+    ]
+    
+    # Step 2: Load pixel positions from CSV or mark interactively
+    print("Step 2: Load or mark pixel positions...")
+    csv_file = 'pixel_positions.csv'
+    if os.path.exists(csv_file):
+        print("  Loading pixel positions from existing CSV...")
+        with open(csv_file, 'r') as f:
+            for row in csv.DictReader(f):
+                img, star = row['image'], row['star']
+                if img in reference_stars and star in reference_stars[img]:
+                    reference_stars[img][star]['pixel'] = (float(row['x']), float(row['y']))
+        print("  Pixel positions loaded successfully.")
+    
+    # Mark positions interactively if needed
+    for img_file in processor.image_files:
+        if reference_stars[img_file]['star1']['pixel'][0] is None:
+            detected = processor.detect_stars(processor.images[img_file])
+            initial_pos = [reference_stars[img_file][s]['pixel'] if reference_stars[img_file][s]['pixel'][0] else (detected[i][0] if i < len(detected) else (100 + i*50, 100), 
+                          detected[i][1] if i < len(detected) else (100 + i*50, 100)) 
+                          for i, s in enumerate(['star1', 'star2', 'star3', 'star4'])]
+            print(f"\n  Adjusting stars for {img_file}...")
+            positions = processor.get_pixel_coords_draggable(processor.images[img_file], img_file, initial_pos)
+            for i, star in enumerate(['star1', 'star2', 'star3', 'star4']):
+                reference_stars[img_file][star]['pixel'] = positions[i]
+    
+    # Step 3: Compute affine mappings (pixel to RA/Dec)
+    print("\nStep 3: Compute pixel-to-RA/Dec mappings...")
+    mappings = {}
+    for img in processor.image_files:
+        mapping = calculator.compute_mapping(reference_stars[img])
+        mappings[img] = mapping
+        if mapping:
+            print(f"  {img}: Mapping computed (RA coeff: {mapping['coeffs_ra']}, Dec coeff: {mapping['coeffs_dec']})")
+    
+    # Step 4: Refine star4 positions using inverse mapping
+    print("\nStep 4: Validate and refine star4 positions...")
+    for img_file in processor.image_files:
+        mapping = mappings[img_file]
+        if mapping is None or reference_stars[img_file]['star4']['pixel'][0] is None:
+            continue
+        try:
+            # Get known RA/Dec for star4
+            known_ra, known_dec = calculator.parse_ra_dec(reference_stars[img_file]['star4']['ra'], 
+                                                          reference_stars[img_file]['star4']['dec'])
+            # Solve inverse mapping to get corrected pixel coordinates
+            a, b, c = mapping['coeffs_ra']
+            d, e, f = mapping['coeffs_dec']
+            x, y = np.linalg.solve(np.array([[a, -b], [d, -e]]), np.array([known_ra - c, known_dec - f]))
+            reference_stars[img_file]['star4']['pixel'] = (int(x), int(y))
+            print(f"  {img_file}: star4 refined to ({int(x)}, {int(y)})")
+        except np.linalg.LinAlgError:
+            print(f"  {img_file}: Could not refine star4 (singular matrix)")
+    
+    # Step 5: Create difference images and detect asteroids
+    print("\nStep 5: Create difference images and detect asteroids...")
+    diff_images = {}
+    asteroids = {}
+    
+    for pair in pairs:
+        img1, img2 = pair
+        if img1 not in processor.images or img2 not in processor.images:
+            continue
+        
+        print(f"\n  Processing pair: {img1} / {img2}")
+        
+        # Create difference image
+        diff = cv2.absdiff(processor.images[img1], processor.images[img2])
+        _, diff_images[pair] = cv2.threshold(diff, 30, 255, cv2.THRESH_BINARY)
+        
+        # Create exclusion regions for reference stars (exclude detection near known star positions)
+        exclude_regions = [(reference_stars[img1][s]['pixel'][0], reference_stars[img1][s]['pixel'][1], 20)
+                          for s in ['star1', 'star2', 'star3', 'star4']
+                          if reference_stars[img1][s]['pixel'][0] is not None]
+        
+        # Detect asteroid candidates
+        candidates = processor.detect_asteroid_from_diff(diff_images[pair], exclude_regions=exclude_regions)
+        if not candidates:
+            print(f"    No candidates detected")
+            continue
+        
+        # Select candidate using motion prediction for pair 3, brightest for pairs 1-2
+        if len(asteroids) < 2:
+            asteroids[pair] = candidates[0][:2]
+            print(f"    Selected brightest candidate: {candidates[0][:2]}")
+        else:
+            selected = select_asteroid_by_motion(pair, candidates, asteroids, mappings, reference_stars, calculator)
+            asteroids[pair] = selected if selected else candidates[0][:2]
+    
+    # Step 6: Save positions to CSV
+    print("\nStep 6: Save positions to CSV...")
+    with open(csv_file, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['image', 'star', 'x', 'y'])
+        for img, stars in reference_stars.items():
+            for star, data in stars.items():
+                if data['pixel'][0] is not None:
+                    writer.writerow([img, star, int(data['pixel'][0]), int(data['pixel'][1])])
+    print(f"  Saved {csv_file}")
+    
+    # Step 7: Visualize detections
+    print("\nStep 7: Generate visualization plots...")
+    for i, pair in enumerate(pairs):
+        if pair in asteroids and pair in diff_images:
+            vis_file = f"asteroid_images/visualization_{pair[0].replace('.png', '')}_vs_{pair[1].replace('.png', '')}.png"
+            processor.visualize_detection(pair, diff_images[pair], asteroids[pair], reference_stars, save_path=vis_file)
+    
+    print("\n" + "="*70)
+    print("PROBLEM 1: COMPLETE")
+    print("="*70)
+    return mappings, reference_stars, asteroids
 
 
 if __name__ == "__main__":
-    main()
+    run_set_pixel_positions()
