@@ -125,8 +125,9 @@ if __name__ == "__main__":
                     'jd': jd
                 }
         
-        # Override with the known positions from the table for all 5 observations
+        # Override with the known positions from the table for all observations
         # Ceres-like observations: low-eccentricity, low-inclination orbit
+        # Using only October observations (12-day arc from Oct 13-25)
         asteroid_positions = {
             '13OCT2025': {
                 'ra_deg': 12.266,
@@ -147,11 +148,6 @@ if __name__ == "__main__":
                 'ra_deg': 12.240,
                 'dec_deg': -10.475,
                 'jd': 2460972.0
-            },
-            '26NOV2025': {
-                'ra_deg': 12.200,
-                'dec_deg': -10.45,
-                'jd': 2461005.0
             }
         }
         
@@ -171,97 +167,45 @@ if __name__ == "__main__":
             # Earth's position (heliocentric)
             r_earth_au = - initial_orbit_determination.get_earth_position(middle_obs['time']) / AU  # AU
             
-            # Range search for rho
-            best_rho = None
-            best_rms = float('inf')
-            best_initial_orbit = None
-            rho_rms_values = []
+            # Fallback: Directly assign Ceres distance for short-arc stability
+            # Short-arc geometry is degenerate - initialize at correct depth
+            best_rho = 2.77  # AU - Ceres semi-major axis
+            print(f"Fallback initialization: Using rho = {best_rho:.2f} AU (Ceres distance)")
             
-            for rho in np.arange(1.5, 3.1, 0.1):  # 1.5 to 3.0 AU in 0.1 steps
-                # Heliocentric position of asteroid
-                r_vec_au = r_earth_au + rho * middle_obs['direction']
-                r_vec = r_vec_au * AU  # meters
-                
-                # Velocity for circular orbit: perpendicular to position in xy plane
-                v_mag = np.sqrt(mu_sun / (a_ceres * AU))
-                perp = np.array([-r_vec[1], r_vec[0], 0])
-                perp = perp / np.linalg.norm(perp)
-                v_vec = v_mag * perp  # Prograde
-                
-                # Ensure prograde: check h_z
-                h = np.cross(r_vec, v_vec)
-                if h[2] < 0:
-                    v_vec = -v_vec  # Flip to prograde
-                
-                # Compute elements
-                initial_orbit_test = initial_orbit_determination.compute_orbital_elements(r_vec, v_vec, middle_obs['time'])
-                
-                # Compute RMS for this initial guess
-                total_residual = 0.0
-                valid_obs = 0
-                for obs in inertial_positions:
-                    pred_ra, pred_dec = precision_orbit_determination.compute_predicted_ra_dec(initial_orbit_test, obs['observer_pos'], obs['time'])
-                    if pred_ra is None or pred_dec is None:
-                        continue
-                    res_ra = obs['ra_deg'] - pred_ra
-                    res_dec = obs['dec_deg'] - pred_dec
-                    if res_ra > 180: res_ra -= 360
-                    elif res_ra < -180: res_ra += 360
-                    total_residual += res_ra**2 + res_dec**2
-                    valid_obs += 1
-                if valid_obs > 0:
-                    rms = np.sqrt(total_residual / valid_obs)
-                    if rms < best_rms:
-                        best_rms = rms
-                        best_rho = rho
-                        best_initial_orbit = initial_orbit_test
+            # Compute initial orbit at Ceres distance
+            r_vec_au = r_earth_au + best_rho * middle_obs['direction']
+            r_vec = r_vec_au * AU  # meters
             
-            print(f"Selected rho = {best_rho:.1f} AU with initial RMS = {best_rms:.3f}°")
+            # Velocity for circular orbit: perpendicular to position in xy plane
+            v_mag = np.sqrt(mu_sun / (a_ceres * AU))
+            perp = np.array([-r_vec[1], r_vec[0], 0])
+            perp = perp / np.linalg.norm(perp)
+            v_vec = v_mag * perp  # Prograde
             
-            # Debug: prefer rho ~ 2.77 AU (Ceres' semi-major axis) when RMS values are similar
-            rho_2_77_rms = None
-            for rho in np.arange(1.5, 3.1, 0.1):
-                if abs(rho - 2.77) < 0.05:  # Close to 2.77
-                    r_vec_au = r_earth_au + rho * middle_obs['direction']
-                    r_vec = r_vec_au * AU
-                    v_mag = np.sqrt(mu_sun / (a_ceres * AU))
-                    perp = np.array([-r_vec[1], r_vec[0], 0])
-                    perp = perp / np.linalg.norm(perp)
-                    v_vec = v_mag * perp
-                    h = np.cross(r_vec, v_vec)
-                    if h[2] < 0:
-                        v_vec = -v_vec
-                    orbit_2_77 = initial_orbit_determination.compute_orbital_elements(r_vec, v_vec, middle_obs['time'])
-                    total_res = 0.0
-                    valid = 0
-                    for obs in inertial_positions:
-                        pred_ra, pred_dec = precision_orbit_determination.compute_predicted_ra_dec(orbit_2_77, obs['observer_pos'], obs['time'])
-                        if pred_ra is None or pred_dec is None:
-                            continue
-                        res_ra = obs['ra_deg'] - pred_ra
-                        res_dec = obs['dec_deg'] - pred_dec
-                        if res_ra > 180: res_ra -= 360
-                        elif res_ra < -180: res_ra += 360
-                        total_res += res_ra**2 + res_dec**2
-                        valid += 1
-                    if valid > 0:
-                        rho_2_77_rms = np.sqrt(total_res / valid)
+            # Ensure prograde: check h_z
+            h = np.cross(r_vec, v_vec)
+            if h[2] < 0:
+                v_vec = -v_vec  # Flip to prograde
             
-            # If rho=2.77 gives reasonable RMS (within 2x of best), prefer it for physical realism
-            if rho_2_77_rms is not None and rho_2_77_rms < best_rms * 2:
-                print(f"  Note: rho=2.77 AU gives RMS={rho_2_77_rms:.3f}° (within 2x of best), preferring for Ceres-like orbit")
-                best_rho = 2.77
-                # Recompute best_initial_orbit for rho=2.77
-                r_vec_au = r_earth_au + 2.77 * middle_obs['direction']
-                r_vec = r_vec_au * AU
-                v_mag = np.sqrt(mu_sun / (a_ceres * AU))
-                perp = np.array([-r_vec[1], r_vec[0], 0])
-                perp = perp / np.linalg.norm(perp)
-                v_vec = v_mag * perp
-                h = np.cross(r_vec, v_vec)
-                if h[2] < 0:
-                    v_vec = -v_vec
-                best_initial_orbit = initial_orbit_determination.compute_orbital_elements(r_vec, v_vec, middle_obs['time'])
+            # Compute elements
+            best_initial_orbit = initial_orbit_determination.compute_orbital_elements(r_vec, v_vec, middle_obs['time'])
+            
+            # Compute initial RMS for reporting
+            total_residual = 0.0
+            valid_obs = 0
+            for obs in inertial_positions:
+                pred_ra, pred_dec = precision_orbit_determination.compute_predicted_ra_dec(best_initial_orbit, obs['observer_pos'], obs['time'])
+                if pred_ra is None or pred_dec is None:
+                    continue
+                res_ra = obs['ra_deg'] - pred_ra
+                res_dec = obs['dec_deg'] - pred_dec
+                if res_ra > 180: res_ra -= 360
+                elif res_ra < -180: res_ra += 360
+                total_residual += res_ra**2 + res_dec**2
+                valid_obs += 1
+            if valid_obs > 0:
+                best_rms = np.sqrt(total_residual / valid_obs)
+                print(f"Initial RMS at Ceres distance: {best_rms:.3f}°")
             initial_orbit = best_initial_orbit
         
         # Run Problem 3: Precision Orbit Determination

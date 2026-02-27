@@ -6,7 +6,6 @@ Uses classical astrodynamic principles to solve for heliocentric orbital element
 
 import numpy as np
 import math
-from itertools import combinations
 
 # ============================================================================
 # SECTION 1: CONSTANTS
@@ -576,35 +575,40 @@ def propagate_orbit(elements, t_target):
 
 def process_all_triples(positions):
     """
-    Process all possible combinations of 3 positions using Gauss method.
+    Process optimal triple selection using first, middle, and last observations.
     
-    Algorithm:
-    1. Generate all combinations of 3 observations
-    2. Apply Gauss method to each triple
-    3. Check physical validity (eccentricity < 1)
-    4. Return first valid solution
+    Optimization Strategy:
+    1. Sort observations by time (already sorted in input)
+    2. Select first (index 0), middle (index len//2), and last (index -1) observations
+    3. This maximizes the time baseline to minimize coplanarity issues
+    4. Apply Gauss method to this single optimal triple
+    5. Check physical validity (eccentricity < 1)
     """
-    print(f"\nProcessing all possible triples from {len(positions)} positions...")
-    print(f"Number of triples: {len(list(combinations(range(len(positions)), 3)))}")
+    print(f"\nOptimal triple selection from {len(positions)} positions...")
+    
+    # Select optimal triple: first, middle, last
+    i = 0
+    j = len(positions) // 2
+    k = len(positions) - 1
+    
+    print(f"Selected triple indices: {i}, {j}, {k} (first, middle, last)")
+    print(f"Maximizing time baseline to reduce near-coplanarity")
 
     results = []
+    pos1, pos2, pos3 = positions[i], positions[j], positions[k]
 
-    for i, j, k in combinations(range(len(positions)), 3):
-        pos1, pos2, pos3 = positions[i], positions[j], positions[k]
+    try:
+        orbit_elements = gauss_method(
+            pos1['direction'], pos2['direction'], pos3['direction'],
+            pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'],
+            pos1['time'], pos2['time'], pos3['time']
+        )
 
-        try:
-            orbit_elements = gauss_method(
-                pos1['direction'], pos2['direction'], pos3['direction'],
-                pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'],
-                pos1['time'], pos2['time'], pos3['time']
-            )
-
-            if orbit_elements:
-                eccentricity = orbit_elements.get('eccentricity', 1.0)
-                if eccentricity >= 0.99 or np.isnan(eccentricity):
-                    print(f"  Triple {i},{j},{k}: Rejected orbit with e={eccentricity:.3f}")
-                    continue
-                
+        if orbit_elements:
+            eccentricity = orbit_elements.get('eccentricity', 1.0)
+            if eccentricity >= 0.99 or np.isnan(eccentricity):
+                print(f"  Triple {i},{j},{k}: Rejected orbit with e={eccentricity:.3f}")
+            else:
                 result = {
                     'triple': (i, j, k),
                     'dates': (pos1['date'], pos2['date'], pos3['date']),
@@ -614,9 +618,8 @@ def process_all_triples(positions):
                 print(f"  Triple {i},{j},{k}: Solution found - r2 = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
                 return [result]
 
-        except Exception as e:
-            print(f"  Triple {i},{j},{k}: Failed with exception: {e}")
-            continue
+    except Exception as e:
+        print(f"  Triple {i},{j},{k}: Failed with exception: {e}")
 
     print(f"No valid orbit solutions found")
     return []
