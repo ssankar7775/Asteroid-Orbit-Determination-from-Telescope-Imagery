@@ -225,7 +225,9 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     D0 = np.dot(u1, p1)
     
     if abs(D0) < 1e-7:
-        print(f"    Skipping triple due to near-coplanarity: D0={D0:.2e}")
+        if DEBUG:
+            print(f"    Gauss method failed: near-coplanarity detected with D0={D0:.2e}")
+            print(f"    (D0 threshold = 1e-7) - triggering grid search fallback...")
         return None
     
     # D matrix coefficients for Lagrange interpolation
@@ -725,6 +727,102 @@ def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, t
 
 
 # ============================================================================
+# SECTION 8C: GRID SEARCH FALLBACK FOR SHORT ARC
+# ============================================================================
+
+def grid_search_fallback(u1, u2, u3, u4, R1, R2, R3, R4, t1, t2, t3, t4):
+    """Grid search when Gauss fails: find optimal slant range using 4th observation residual."""
+    print(f"\n    Triggering Grid Search Fallback (1D residual minimization)...")
+    if DEBUG:
+        print(f"      t1={t1:.1f}, t2={t2:.1f}, t3={t3:.1f}, t4={t4:.1f} (JD)")
+        print(f"      dt_total={t3-t1:.2f} days, dt_24={t4-t2:.2f} days")
+    
+    rho_min = 2.0  # AU
+    rho_max = 3.5  # AU  
+    rho_step = 0.05
+    
+    dt_total = t3 - t1  # days
+    dt_24 = t4 - t2  # days
+    
+    best_residual = float('inf')
+    best_elements = None
+    attempts = 0
+    successes = 0
+    
+    for rho_guess_au in np.arange(rho_min, rho_max + rho_step/2, rho_step):
+        rho_guess = rho_guess_au * AU  # Convert to meters
+        attempts += 1
+        
+        try:
+            # Heliocentric positions (meters)
+            r1 = R1 + rho_guess * u1
+            r2 = R2 + rho_guess * u2
+            r3 = R3 + rho_guess * u3
+            
+            # Velocity (m/s) - Herrick-Gibbs formula
+            v2 = (r3 - r1) / (dt_total * 86400)
+            
+            # Sanity check on velocity
+            v_mag = np.linalg.norm(v2)
+            r2_mag = np.linalg.norm(r2)
+            
+            if v_mag < 1 or v_mag > 100000:  # < 1 m/s or > 100 km/s is unphysical
+                if DEBUG and rho_guess_au < 2.2:
+                    print(f"      rho={rho_guess_au:.2f} AU: v_mag={v_mag:.1f} m/s (unphysical)")
+                continue
+            
+            # Orbital elements
+            elements = compute_orbital_elements(r2, v2, t2)
+            if not elements:
+                if DEBUG and rho_guess_au < 2.2:
+                    print(f"      rho={rho_guess_au:.2f} AU: elements=None")
+                continue
+                
+            if elements['eccentricity'] >= 1.0:
+                if DEBUG and rho_guess_au < 2.2:
+                    a_au = elements['semi_major_axis'] / AU
+                    print(f"      rho={rho_guess_au:.2f} AU: v={v_mag/1000:.2f} km/s, r={r2_mag/AU:.2f} AU, e={elements['eccentricity']:.3f}, a={a_au:.2f} AU")
+                continue
+            
+            successes += 1
+            
+            # Propagate and compare 4th obs
+            r4_pred = r2 + v2 * (dt_24 * 86400)
+            los = r4_pred - R4
+            los_norm = np.linalg.norm(los)
+            if los_norm < 1e9:
+                if DEBUG and rho_guess_au < 2.2:
+                    print(f"      rho={rho_guess_au:.2f} AU: los_norm={los_norm:.2e} too small")
+                continue
+            
+            dir_pred = los / los_norm
+            cos_ang = np.clip(np.dot(dir_pred, u4), -1, 1)
+            residual = np.arccos(cos_ang)
+            
+            if DEBUG and successes <= 3:
+                print(f"      rho={rho_guess_au:.2f} AU: residual={np.degrees(residual):.2f}°, a={elements['semi_major_axis']/AU:.3f} AU")
+            
+            if residual < best_residual:
+                best_residual = residual
+                best_elements = elements
+                if DEBUG:
+                    print(f"        -> NEW BEST at rho={rho_guess_au:.2f} AU")
+        
+        except Exception as e:
+            if DEBUG and rho_guess_au < 2.2:
+                print(f"      rho={rho_guess_au:.2f} AU: Exception: {type(e).__name__}: {str(e)[:50]}")
+            continue
+    
+    if best_elements:
+        print(f"    Grid search CONVERGED: {successes}/{attempts} candidates valid, angular residual = {np.degrees(best_residual):.4f}°")
+        return best_elements
+    
+    if DEBUG:
+        print(f"    Grid search failed: only {successes}/{attempts} candidates produced valid elements")
+    return None
+
+
+# ============================================================================
 # SECTION 9: TRIPLE PROCESSING
 # ============================================================================
 
@@ -734,24 +832,35 @@ def process_all_triples(positions):
     
     Optimization Strategy:
     1. Sort observations by time (already sorted in input)
-    2. Select first (index 0), middle (index len//2), and last (index -1) observations
-    3. This maximizes the time baseline to minimize coplanarity issues
+    2. If 4+ observations: select first 3 in time order to allow validation with remaining observations
+    3. If <4 observations: select first, middle, last to maximize baseline
     4. Apply Gauss method to this single optimal triple
-    5. Check physical validity (eccentricity < 1)
+    5. If Gauss fails AND 4+ observations available: trigger grid search fallback
+    6. Grid search uses unused observation(s) to optimize slant range
+    7. Check physical validity (eccentricity < 1)
     """
     print(f"\nOptimal triple selection from {len(positions)} positions...")
     
-    # Select optimal triple: first, middle, last
-    i = 0
-    j = len(positions) // 2
-    k = len(positions) - 1
+    # Select optimal triple
+    if len(positions) >= 4:
+        # Use first three for better backward compatibility with grid search
+        i = 0
+        j = 1
+        k = 2
+        print(f"Selected triple indices: {i}, {j}, {k} (first three observations, leaving later ones for validation)")
+    else:
+        # Use first, middle, last for short arcs
+        i = 0
+        j = len(positions) // 2
+        k = len(positions) - 1
+        print(f"Selected triple indices: {i}, {j}, {k} (first, middle, last)")
     
-    print(f"Selected triple indices: {i}, {j}, {k} (first, middle, last)")
     print(f"Maximizing time baseline to reduce near-coplanarity")
 
     results = []
     pos1, pos2, pos3 = positions[i], positions[j], positions[k]
 
+    # Try standard Gauss method first
     try:
         orbit_elements = gauss_method(
             pos1['direction'], pos2['direction'], pos3['direction'],
@@ -770,13 +879,67 @@ def process_all_triples(positions):
                     'elements': orbit_elements,
                     'positions': (pos1, pos2, pos3)
                 }
-                print(f"  Triple {i},{j},{k}: Solution found - r2 = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
+                print(f"  Triple {i},{j},{k}: Solution found - a = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
                 return [result]
+        else:
+            print(f"  Gauss method returned None for triple {i},{j},{k}")
 
     except Exception as e:
-        print(f"  Triple {i},{j},{k}: Failed with exception: {e}")
+        print(f"  Triple {i},{j},{k}: Gauss failed with exception: {e}")
 
-    print(f"No valid orbit solutions found")
+    # If Gauss failed, try grid search if 4+ observations available
+    if len(positions) >= 4:
+        print(f"\n  Attempting Grid Search Fallback with {len(positions)} observations...")
+        
+        # Select 4th observation (not in triple) - find any observation after position 3
+        used_indices = {i, j, k}
+        unused_indices = sorted([idx for idx in range(len(positions)) if idx not in used_indices])
+        
+        # Prefer observations after t3 for forward propagation
+        forward_unused = [idx for idx in unused_indices if positions[idx]['time'] > pos3['time']]
+        
+        if forward_unused:
+            obs4_idx = forward_unused[0]
+            pos4 = positions[obs4_idx]
+        elif unused_indices:
+            # Fallback: use any unused (even if backward)
+            obs4_idx = max(unused_indices)
+            pos4 = positions[obs4_idx]
+        else:
+            print(f"  No unused observations available")
+            print(f"No valid orbit solutions found (Gauss and Grid Search both failed).")
+            return []
+        
+        print(f"  Using observation {obs4_idx} (time={pos4['time']:.1f}) for residual minimization...")
+        
+        try:
+            orbit_elements = grid_search_fallback(
+                pos1['direction'], pos2['direction'], pos3['direction'], pos4['direction'],
+                pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'], pos4['observer_pos'],
+                pos1['time'], pos2['time'], pos3['time'], pos4['time']
+            )
+            
+            if orbit_elements:
+                eccentricity = orbit_elements.get('eccentricity', 1.0)
+                if eccentricity >= 0.99 or np.isnan(eccentricity):
+                    print(f"  Grid search rejected orbit with e={eccentricity:.3f}")
+                else:
+                    result = {
+                        'triple': (i, j, k, obs4_idx),
+                        'dates': (pos1['date'], pos2['date'], pos3['date'], pos4['date']),
+                        'elements': orbit_elements,
+                        'positions': (pos1, pos2, pos3, pos4),
+                        'method': 'grid_search'
+                    }
+                    print(f"  Grid search succeeded: a = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
+                    return [result]
+            else:
+                print(f"  Grid search returned None")
+        
+        except Exception as e:
+            print(f"  Grid search failed with exception: {e}")
+
+    print(f"No valid orbit solutions found (Gauss and Grid Search both failed).")
     return []
 
 
