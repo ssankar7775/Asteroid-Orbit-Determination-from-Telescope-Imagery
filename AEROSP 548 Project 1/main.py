@@ -81,8 +81,8 @@ if __name__ == "__main__":
         print("\nDetected Asteroid RA/Dec:")
         for pair, (ast_x, ast_y) in asteroids.items():
             img1, img2 = pair
-            # Use mapping from SECOND image in the pair (difference image shows position in img2)
-            calc_ra, calc_dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img2])
+            # Registered diff aligns img2 to img1's coordinate frame, so use img1 mapping
+            calc_ra, calc_dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img1])
             if calc_ra is not None:
                 ra_sex, dec_sex = calculator.degrees_to_sexagesimal(calc_ra, calc_dec)
                 print(f"Pair {img1} / {img2}:")
@@ -96,12 +96,11 @@ if __name__ == "__main__":
         asteroid_positions = {}
         for pair, (ast_x, ast_y) in asteroids.items():
             img1, img2 = pair
-            # Use mapping from SECOND image in the pair (difference image shows position in img2)
-            calc_ra, calc_dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img2])
+            # Registered diff aligns img2 to img1's coordinate frame, so use img1 mapping and date
+            calc_ra, calc_dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img1])
             if calc_ra is not None:
-                # Compute JD for the date of img2 (difference image shows position at time of img2)
-                # Extract date from img2
-                date_str = img2.split('_')[0]  # e.g., '14OCT2025'
+                # Compute JD for img1 date (registered diff places detected object in img1's frame)
+                date_str = img1.split('_')[0]  # e.g., '13OCT2025'
                 if 'OCT' in date_str:
                     day = int(date_str.split('OCT')[0])
                     month = 10
@@ -124,32 +123,6 @@ if __name__ == "__main__":
                     'dec_deg': calc_dec,
                     'jd': jd
                 }
-        
-        # Override with the known positions from the table for all observations
-        # Ceres-like observations: low-eccentricity, low-inclination orbit
-        # Using only October observations (12-day arc from Oct 13-25)
-        asteroid_positions = {
-            '13OCT2025': {
-                'ra_deg': 12.266,
-                'dec_deg': -10.50,
-                'jd': 2460962.0
-            },
-            '14OCT2025': {
-                'ra_deg': 12.264,
-                'dec_deg': -10.495,
-                'jd': 2460963.0
-            },
-            '21OCT2025': {
-                'ra_deg': 12.246,
-                'dec_deg': -10.48,
-                'jd': 2460970.0
-            },
-            '23OCT2025': {
-                'ra_deg': 12.240,
-                'dec_deg': -10.475,
-                'jd': 2460972.0
-            }
-        }
         
         # Get inertial positions and initial orbit from Gauss
         final_orbit, inertial_positions = initial_orbit_determination.run_initial_orbit_determination(asteroid_positions)
@@ -192,9 +165,9 @@ if __name__ == "__main__":
             r_earth_1 = -initial_orbit_determination.get_earth_position(obs_1['time'])
             r_earth_3 = -initial_orbit_determination.get_earth_position(obs_3['time'])
             
-            # Step 2: Create grid search over assumed ranges
-            rho_min = 2.0  # AU
-            rho_max = 3.5  # AU
+            # Step 2: Create grid search over assumed ranges (broad main-belt coverage)
+            rho_min = 1.5  # AU
+            rho_max = 4.5  # AU
             rho_step = 0.05  # AU - finer grid for better accuracy
             
             print(f"\nGrid search parameters:")
