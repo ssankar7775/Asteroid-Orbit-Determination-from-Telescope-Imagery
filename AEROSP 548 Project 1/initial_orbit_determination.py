@@ -242,15 +242,21 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     D32 = np.dot(R3_au, p2)
     D33 = np.dot(R3_au, p3)
     
+    # Lagrange coefficient ratios (zeroth order)
+    c1 = tau3 / tau   # positive
+    c3 = -tau1 / tau  # positive (tau1 < 0)
+
     # Polynomial coefficients from Gauss theory
-    A = (1.0 / D0) * (-D12 * (tau3 / tau) + D22 + D32 * (tau1 / tau))
-    B = (1.0 / (6.0 * D0)) * (D12 * (tau3 / tau) * (tau**2 - tau3**2) - 
-                                 D32 * (tau1 / tau) * (tau**2 - tau1**2))
-    E = (2.0 / D0) * np.dot(R2_au, u2)
+    A = (1.0 / D0) * (c1 * D12 + c3 * D32 - D22)
+    B = (1.0 / (6.0 * D0)) * (c1 * D12 * (tau**2 - tau3**2) +
+                                c3 * D32 * (tau**2 - tau1**2))
+    # E must NOT include the 1/D0 factor; it is simply 2*(R2 . u2)
+    E = 2.0 * np.dot(R2_au, u2)
     R2_sq = np.dot(R2_au, R2_au)
     
     # 8th-order polynomial: coefficients for rho2
-    mu = 1.0  # GM_sun in AU^3/day^2
+    # mu = k^2 in Gaussian units (AU^3/day^2)
+    mu = 0.01720209895 ** 2
     a_coef = -(A**2 + A*E + R2_sq)
     b_coef = -mu * B * (2.0*A + E)
     c_coef = -mu**2 * B**2
@@ -262,12 +268,12 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     poly_coeffs = np.array([1.0, 0.0, a_coef, 0.0, 0.0, b_coef, 0.0, 0.0, c_coef])
     roots = np.roots(poly_coeffs)
     
-    # Filter for real, positive roots in main belt region
+    # Filter for real, positive roots in a physically plausible heliocentric range
     real_roots = []
     for root in roots:
         if abs(root.imag) < 1e-5:
             r_val = root.real
-            if r_val > 0.1:
+            if 0.5 < r_val < 10.0:   # Reject unphysical roots (e.g. 140 AU)
                 real_roots.append(r_val)
     
     real_roots = sorted(set(np.round(real_roots, 8)))
@@ -280,10 +286,10 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     valid_solutions = []
     
     for r2_candidate in real_roots:
-        # Compute slant ranges using Gaussian elimination
-        rho1 = (D21 + A*D22) / (D11 + A*D12)
-        rho2 = A + B / r2_candidate**3
-        rho3 = (D21 + A*D22) / (D31 + A*D32)
+        # Compute slant ranges from the corrected D-matrix formulas
+        rho1 = (D21 - c1 * D11 - c3 * D31) / (c1 * D0)
+        rho2 = A + mu * B / r2_candidate**3
+        rho3 = (D23 - c1 * D13 - c3 * D33) / (c3 * D0)
         
         # Check physical validity
         if rho1 <= 0 or rho2 <= 0 or rho3 <= 0:
@@ -365,7 +371,7 @@ def compute_orbital_elements(r, v, t):
 
     # Right ascension of ascending node
     if n_mag > 1e-10:
-        raan = np.arctan2(n[1], -n[0]) * 180 / np.pi
+        raan = np.arctan2(n[1], n[0]) * 180 / np.pi
         raan = raan % 360
     else:
         raan = 0
@@ -391,7 +397,23 @@ def compute_orbital_elements(r, v, t):
         true_anom = true_anom * 180 / np.pi
         true_anom = true_anom % 360
     else:
-        true_anom = 0
+        # For nearly-circular orbits the eccentricity vector (and therefore periapsis)
+        # is undefined.  Use the argument of latitude (ω+ν measured from ascending node)
+        # so that state_from_elements reproduces the correct initial position.
+        if n_mag > 1e-10:
+            n_hat = n / n_mag
+            hn = np.cross(h, n_hat)
+            hn_mag = np.linalg.norm(hn)
+            if hn_mag > 1e-10:
+                hn_hat = hn / hn_mag
+                r_n  = np.dot(r, n_hat)   # projection along ascending node
+                r_hn = np.dot(r, hn_hat)  # in-plane perpendicular to node
+                true_anom = np.arctan2(r_hn, r_n) * 180 / np.pi
+                true_anom = true_anom % 360
+            else:
+                true_anom = 0
+        else:
+            true_anom = 0
 
     # Mean anomaly
     if e < 1 and e > 1e-10:
@@ -654,10 +676,15 @@ def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, t
     if abs(A) < 1e-10:
         return None  # Degenerate case
     
-    # Initial guess for chi - use parabolic orbit approximation
-    # For parabolic: chi ~ sqrt(2*mu) * dt / A
-    chi = 0.0
-    
+    # Initial guess for chi using circular-orbit eccentric anomaly estimate.
+    # For a transfer arc where r1 ≈ r2 ≈ r_mean, the eccentric anomaly change
+    # ΔE ≈ n_mean * dt and chi = sqrt(a) * ΔE  →  chi_init = sqrt(r_mean) * n_mean * dt.
+    # This gives chi ~ 3e4 m^{1/2} for main-belt asteroids, avoiding the y<0 trap
+    # that occurs when starting from chi=0 for short-arc (small dnu) problems.
+    r_mean = (r1 + r2) / 2.0
+    n_est = np.sqrt(mu / r_mean**3)       # estimated mean motion
+    chi = np.sqrt(r_mean) * n_est * dt    # chi_init = sqrt(a_est) * ΔE_est
+
     # Newton-Raphson iteration on universal variable
     for iteration in range(max_iter):
         chi2 = chi * chi
@@ -719,17 +746,23 @@ def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, t
             return v1_vec
         
         # Newton-Raphson update: dchi = -f/f'
-        # Derivative of time with respect to chi
+        # Derivative of time with respect to chi (correct dimensionally-consistent formula):
+        # t = (chi³·c3 + A·√y) / √μ
+        # dt/dchi = [3·chi²·c3 + A·(dy/dchi)/(2·√y)] / √μ
+        # dy/dchi = A · (2chi/(r1+r2+A)) · c3/√c2   (for the dominant near-parabolic term)
         if y > 1e-12:
             sqrt_mu = np.sqrt(mu)
-            dt_dchi = (chi2 * c2 + A / sqrt_y * (1 - psi * c3) + A / sqrt_y) / sqrt_mu
+            dpsi_dchi = 2.0 * chi / (r1 + r2 + A + 1e-12)
+            dy_dchi = A * dpsi_dchi * c3 / np.sqrt(c2 + 1e-12)
+            dt_dchi = (3.0 * chi2 * c3 + A * dy_dchi / (2.0 * sqrt_y)) / sqrt_mu
         else:
-            dt_dchi = chi2 * c2 / np.sqrt(mu)
+            dt_dchi = 3.0 * chi2 * c3 / np.sqrt(mu)
             
         if abs(dt_dchi) < 1e-20:
-            # Derivative too small - try perturbation
+            # Derivative too small - try perturbation scaled to current chi
             if iteration < max_iter / 2:
-                chi = chi + np.sign(dt_error) * 0.5
+                step = max(abs(chi) * 0.1, 1.0)
+                chi = chi - np.sign(dt_error) * step
             else:
                 return None  # Cannot converge
         else:
@@ -737,7 +770,7 @@ def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, t
             dchi = -dt_error / dt_dchi
             
             # Limit step size for stability
-            max_step = max(abs(chi) * 0.5, 10.0)
+            max_step = max(abs(chi) * 0.3, 10.0)
             dchi = np.clip(dchi, -max_step, max_step)
             
             chi = chi + dchi
@@ -839,36 +872,30 @@ def gauss_fg_series_iod(positions):
         # STEP 1: Initialize position r_2
         r2_vec = R2 + rho2 * u2
         r2_mag = np.linalg.norm(r2_vec)
-        
-        # STEP 2: Initialize velocity for circular prograde orbit perpendicular to r_2
-        # Use cross(z_hat, r2) to get the prograde direction in the ecliptic plane
+
+        # STEP 2: Initialize velocity for circular prograde orbit in the ECLIPTIC plane.
+        # Rotating to ecliptic gives a better initial inclination for low-i asteroids
+        # (equatorial cross-product would give i≈23.4° in ecliptic instead of ≈0°).
         v2_mag = np.sqrt(MU_SUN / r2_mag)
-        z_hat = np.array([0.0, 0.0, 1.0])
-        v2_dir = np.cross(z_hat, r2_vec)
-        v2_dir_mag = np.linalg.norm(v2_dir)
-        if v2_dir_mag > 1e-10:
-            v2_dir = v2_dir / v2_dir_mag
+        r2_ecl, _ = rotate_equatorial_to_ecliptic(r2_vec, np.zeros(3))
+        ecl_z = np.array([0.0, 0.0, 1.0])
+        v2_ecl_dir = np.cross(ecl_z, r2_ecl)
+        v2_ecl_dir_mag = np.linalg.norm(v2_ecl_dir)
+        if v2_ecl_dir_mag > 1e-10:
+            v2_ecl_dir = v2_ecl_dir / v2_ecl_dir_mag
         else:
-            v2_dir = np.array([0.0, 1.0, 0.0])
-        v2_vec = v2_mag * v2_dir
-        
+            v2_ecl_dir = np.array([0.0, 1.0, 0.0])
+        v2_vec = rotate_ecliptic_to_equatorial(v2_mag * v2_ecl_dir)
+
+        # Escape velocity at r2 – used to reject unphysical velocity updates
+        v2_escape = np.sqrt(2.0 * MU_SUN / r2_mag)
+
         # STEP 3: For each rho2, solve for rho1 and rho3 using the Lagrange equation
         # We use the constraints from the f,g series relationships
         for iteration in range(10):
             # Position at middle observation
             r2_vec = R2 + rho2 * u2
             r2_mag = np.linalg.norm(r2_vec)
-            
-            # Re-initialize velocity only on first iteration
-            if iteration == 0:
-                v2_mag = np.sqrt(MU_SUN / r2_mag)
-                v2_dir = np.cross(z_hat, r2_vec)
-                v2_dir_mag = np.linalg.norm(v2_dir)
-                if v2_dir_mag > 1e-10:
-                    v2_dir = v2_dir / v2_dir_mag
-                else:
-                    v2_dir = np.array([0.0, 1.0, 0.0])
-                v2_vec = v2_mag * v2_dir
             
             # Calculate f,g series coefficients (all in SI: r in m, v in m/s, t in s)
             u = MU_SUN / (r2_mag ** 3)  # 1/s²
@@ -920,10 +947,12 @@ def gauss_fg_series_iod(positions):
             except:
                 break
             
-            # Ensure positive slant ranges
-            if rho1 < 0 or rho3 < 0:
+            # Ensure positive and physically plausible slant ranges.
+            # Near-coplanar observations make the lstsq ill-conditioned; a rho
+            # outside [0, 10 AU] signals divergence – stop iterating.
+            if rho1 < 0 or rho3 < 0 or rho1 > 10*AU or rho3 > 10*AU:
                 if total_attempts <= 2 and iteration == 0:
-                    print(f"\n      Iteration {iteration}: ρ₁={rho1:.3f}, ρ₃={rho3:.3f} (negative - breaking)")
+                    print(f"\n      Iteration {iteration}: ρ₁={rho1/AU:.3f} AU, ρ₃={rho3/AU:.3f} AU (out of range - breaking)")
                 break
             
             # Compute updated positions
@@ -935,13 +964,17 @@ def gauss_fg_series_iod(positions):
                 v2_vec_new = (r3_vec - f3 * r2_vec) / g3
             else:
                 break
-            
-            # Check convergence
-            dv = np.linalg.norm(v2_vec_new - v2_vec)
-            v2_vec = v2_vec_new
-            
-            if dv < 1e-3 or iteration == 9:  # Stop if converged or at last iteration
-                break
+
+            # Only accept the updated velocity if it is sub-escape (physically bound).
+            # When observations are nearly coplanar the lstsq can give very large
+            # rho values that push the velocity well above escape speed.
+            if np.linalg.norm(v2_vec_new) < v2_escape:
+                dv = np.linalg.norm(v2_vec_new - v2_vec)
+                v2_vec = v2_vec_new
+                if dv < 1e-3 or iteration == 9:
+                    break
+            else:
+                break  # Don't update – keep current (physical) velocity
         
         # STEP 4: Compute orbital elements
         elements = compute_orbital_elements(r2_vec, v2_vec, t2)
@@ -1167,8 +1200,9 @@ def process_all_triples(positions):
             if DEBUG:
                 print(f"  Triple ({i},{j},{k}): Gauss failed - {type(e).__name__}")
 
-        # PRIMARY FALLBACK: Try Gauss f-g series if Gauss method failed
-        if Gauss_elements is None and n >= 3:
+        # PRIMARY FALLBACK: Try Gauss f-g series if Gauss method failed or gave an
+        # implausible result (score < 10, e.g. orbit outside the main asteroid belt)
+        if (Gauss_elements is None or score < 10) and n >= 3:
             print(f"  Triple ({i},{j},{k}): Attempting Gauss f-g series method...")
             try:
                 FG_elements = gauss_fg_series_iod(positions)

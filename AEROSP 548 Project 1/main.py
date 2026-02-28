@@ -233,8 +233,10 @@ if __name__ == "__main__":
                     if r2_pred is None:
                         continue
                     
-                    # Compute topocentric position from obs_2
-                    rho_2_vec = r2_pred - obs_2['observer_pos']
+                    # propagate_orbit returns position in ecliptic frame;
+                    # observer_pos is in equatorial – rotate before subtracting.
+                    r2_pred_eq = initial_orbit_determination.rotate_ecliptic_to_equatorial(r2_pred)
+                    rho_2_vec = r2_pred_eq - obs_2['observer_pos']
                     rho_2_mag = np.linalg.norm(rho_2_vec)
                     rho_2_unit = rho_2_vec / rho_2_mag
                     
