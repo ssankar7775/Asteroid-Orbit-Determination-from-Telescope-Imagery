@@ -1,4 +1,4 @@
-This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025) (preloaded format=pdflatex 2025.3.8)  27 FEB 2026 20:11
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025) (preloaded format=pdflatex 2025.3.8)  28 FEB 2026 01:06
 entering extended mode
  restricted \write18 enabled.
  file:line:error style messages enabled.
@@ -285,6 +285,15 @@ Package: uniquecounter 2019/12/15 v1.4 Provide unlimited unique counter (HO)
 Package uniquecounter Info: New unique counter `rerunfilecheck' on input line 285.
 )
 \Hy@SectionHShift=\skip70
+) (/usr/local/texlive/2025/texmf-dist/tex/latex/tools/bm.sty
+Package: bm 2023/12/19 v1.2f Bold Symbol Support (DPC/FMi)
+\symboldoperators=\mathgroup6
+\symboldletters=\mathgroup7
+\symboldsymbols=\mathgroup8
+Package bm Info: No bold for \OMX/cmex/m/n, using \pmb.
+Package bm Info: No bold for \U/msa/m/n, using \pmb.
+Package bm Info: No bold for \U/msb/m/n, using \pmb.
+LaTeX Font Info:    Redeclaring math alphabet \mathbf on input line 149.
 ) (/usr/local/texlive/2025/texmf-dist/tex/latex/l3backend/l3backend-pdftex.def
 File: l3backend-pdftex.def 2024-05-08 L3 backend support: PDF output (pdfTeX)
 \l__color_backend_stack_int=\count300
@@ -292,24 +301,24 @@ File: l3backend-pdftex.def 2024-05-08 L3 backend support: PDF output (pdfTeX)
 ) (./548 Report 1.aux)
 \openout1 = `"548 Report 1.aux"'.
 
-LaTeX Font Info:    Checking defaults for OML/cmm/m/it on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for OMS/cmsy/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for OT1/cmr/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for T1/cmr/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for TS1/cmr/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for OMX/cmex/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for U/cmr/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for PD1/pdf/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
-LaTeX Font Info:    Checking defaults for PU/pdf/m/n on input line 16.
-LaTeX Font Info:    ... okay on input line 16.
+LaTeX Font Info:    Checking defaults for OML/cmm/m/it on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for OMS/cmsy/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for OT1/cmr/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for T1/cmr/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for TS1/cmr/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for OMX/cmex/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for U/cmr/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for PD1/pdf/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
+LaTeX Font Info:    Checking defaults for PU/pdf/m/n on input line 17.
+LaTeX Font Info:    ... okay on input line 17.
 
 *geometry* driver: auto-detecting
 *geometry* detected driver: pdftex
@@ -364,16 +373,16 @@ Package epstopdf-base Info: Redefining graphics rule for `.eps' on input line 48
  (/usr/local/texlive/2025/texmf-dist/tex/latex/latexconfig/epstopdf-sys.cfg
 File: epstopdf-sys.cfg 2010/07/13 v1.3 Configuration of (r)epstopdf for TeX Live
 ))
-Package hyperref Info: Link coloring OFF on input line 16.
+Package hyperref Info: Link coloring OFF on input line 17.
  (./548 Report 1.out) (./548 Report 1.out)
 \@outlinefile=\write3
 \openout3 = `"548 Report 1.out"'.
 
-LaTeX Font Info:    Trying to load font information for U+msa on input line 19.
+LaTeX Font Info:    Trying to load font information for U+msa on input line 20.
  (/usr/local/texlive/2025/texmf-dist/tex/latex/amsfonts/umsa.fd
 File: umsa.fd 2013/01/14 v3.01 AMS symbols A
 )
-LaTeX Font Info:    Trying to load font information for U+msb on input line 19.
+LaTeX Font Info:    Trying to load font information for U+msb on input line 20.
  (/usr/local/texlive/2025/texmf-dist/tex/latex/amsfonts/umsb.fd
 File: umsb.fd 2013/01/14 v3.01 AMS symbols B
 )
@@ -382,27 +391,40 @@ File: umsb.fd 2013/01/14 v3.01 AMS symbols B
 
 {/usr/local/texlive/2025/texmf-var/fonts/map/pdftex/updmap/pdftex.map}]
 
+LaTeX Warning: `!h' float specifier changed to `!ht'.
+
+<AEROSP 548 Project 1/asteroid_images/visualization_13OCT2025_0000_vs_14OCT2025_0000.png, id=93, 1293.1512pt x 383.9946pt>
+File: AEROSP 548 Project 1/asteroid_images/visualization_13OCT2025_0000_vs_14OCT2025_0000.png Graphic file (type png)
+<use AEROSP 548 Project 1/asteroid_images/visualization_13OCT2025_0000_vs_14OCT2025_0000.png>
+Package pdftex.def Info: AEROSP 548 Project 1/asteroid_images/visualization_13OCT2025_0000_vs_14OCT2025_0000.png  used on input line 106.
+(pdftex.def)             Requested size: 328.83167pt x 97.64487pt.
+
+LaTeX Warning: `!h' float specifier changed to `!ht'.
+
+<AEROSP 548 Project 1/asteroid_images/visualization_21OCT2025_0000_vs_23OCT2025_0000.png, id=95, 1293.1512pt x 383.9946pt>
+File: AEROSP 548 Project 1/asteroid_images/visualization_21OCT2025_0000_vs_23OCT2025_0000.png Graphic file (type png)
+<use AEROSP 548 Project 1/asteroid_images/visualization_21OCT2025_0000_vs_23OCT2025_0000.png>
+Package pdftex.def Info: AEROSP 548 Project 1/asteroid_images/visualization_21OCT2025_0000_vs_23OCT2025_0000.png  used on input line 118.
+(pdftex.def)             Requested size: 328.83167pt x 97.64487pt.
+
+LaTeX Warning: `!h' float specifier changed to `!ht'.
+
+<AEROSP 548 Project 1/asteroid_images/visualization_25OCT2025_0001_vs_26NOV2025_0000.png, id=96, 1293.1512pt x 383.9946pt>
+File: AEROSP 548 Project 1/asteroid_images/visualization_25OCT2025_0001_vs_26NOV2025_0000.png Graphic file (type png)
+<use AEROSP 548 Project 1/asteroid_images/visualization_25OCT2025_0001_vs_26NOV2025_0000.png>
+Package pdftex.def Info: AEROSP 548 Project 1/asteroid_images/visualization_25OCT2025_0001_vs_26NOV2025_0000.png  used on input line 129.
+(pdftex.def)             Requested size: 328.83167pt x 97.64487pt.
+
+LaTeX Warning: `!h' float specifier changed to `!ht'.
+
+
+
 [2]
 
-LaTeX Warning: Citation `bate1971' on page 3 undefined on input line 99.
-
-
-LaTeX Warning: Citation `bate1971' on page 3 undefined on input line 103.
-
-
-LaTeX Warning: Citation `prussing2012' on page 3 undefined on input line 119.
-
-
-
-[3]
-
-LaTeX Warning: Citation `wiesel2010' on page 4 undefined on input line 124.
-
-
-LaTeX Warning: Citation `bate1971' on page 4 undefined on input line 127.
-
-
-LaTeX Warning: Citation `bate1971' on page 4 undefined on input line 143.
+[3 <./AEROSP 548 Project 1/asteroid_images/visualization_13OCT2025_0000_vs_14OCT2025_0000.png> <./AEROSP 548 Project 1/asteroid_images/visualization_21OCT2025_0000_vs_23OCT2025_0000.png> <./AEROSP 548 Project 1/asteroid_images/visualization_25OCT2025_0001_vs_26NOV2025_0000.png>]
+Overfull \hbox (9.1945pt too wide) in paragraph at lines 148--157
+ [][] 
+ []
 
 
 
@@ -410,33 +432,47 @@ LaTeX Warning: Citation `bate1971' on page 4 undefined on input line 143.
 
 [5]
 
-[6] 
+[6]
+
+[7]
+Overfull \hbox (14.3847pt too wide) in paragraph at lines 395--396
+[]\OT1/cmr/m/n/10 The con-ver-gence be-hav-ior ex-hib-ited smooth quadratic con-trac-tion, con-sis-tent with clas-si-cal New-ton{Raphson
+ []
+
+
+LaTeX Warning: `!h' float specifier changed to `!ht'.
+
+
+
+[8]
+
+[9]
+
+[10]
+
+[11] 
 enddocument/afterlastpage (AED): lastpage setting LastPage.
 (./548 Report 1.aux)
  ***********
 LaTeX2e <2024-11-01> patch level 2
 L3 programming layer <2025-01-18>
  ***********
-
-
-LaTeX Warning: There were undefined references.
-
 Package rerunfilecheck Info: File `"548 Report 1".out' has not changed.
-(rerunfilecheck)             Checksum: 7A54CCF10C70DA5DA84D06543CF63F64;2632.
+(rerunfilecheck)             Checksum: 29C95356DDA7F0AC23FC5E5A31A71646;2702.
  ) 
 Here is how much of TeX's memory you used:
- 10898 strings out of 473190
- 167898 string characters out of 5715801
- 582904 words of memory out of 5000000
- 33971 multiletter control sequences out of 15000+600000
- 567226 words of font info for 69 fonts, out of 8000000 for 9000
+ 11084 strings out of 473190
+ 172076 string characters out of 5715801
+ 588455 words of memory out of 5000000
+ 34116 multiletter control sequences out of 15000+600000
+ 572478 words of font info for 86 fonts, out of 8000000 for 9000
  1141 hyphenation exceptions out of 8191
- 83i,12n,79p,1319b,459s stack positions out of 10000i,1000n,20000p,200000b,200000s
-</usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx12.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmex10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr12.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr8.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmti10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmtt10.pfb>
-Output written on "548 Report 1.pdf" (6 pages, 190559 bytes).
+ 83i,12n,79p,958b,455s stack positions out of 10000i,1000n,20000p,200000b,200000s
+</usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx12.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx8.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmex10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi5.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr12.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr6.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr8.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr9.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy6.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmti10.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmti8.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmtt10.pfb>
+Output written on "548 Report 1.pdf" (11 pages, 1896737 bytes).
 PDF statistics:
- 206 PDF objects out of 1000 (max. 8388607)
- 168 compressed objects within 2 object streams
- 39 named destinations out of 1000 (max. 500000)
- 145 words of extra memory for PDF output out of 10000 (max. 10000000)
+ 314 PDF objects out of 1000 (max. 8388607)
+ 252 compressed objects within 3 object streams
+ 62 named destinations out of 1000 (max. 500000)
+ 160 words of extra memory for PDF output out of 10000 (max. 10000000)
 

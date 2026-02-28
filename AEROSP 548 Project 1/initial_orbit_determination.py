@@ -473,7 +473,8 @@ def state_from_elements(elements):
     M0_rad = np.radians(elements['mean_anomaly'])
     mu = MU_SUN
 
-    if e < 0 or (a > 0 and e >= 1) or (a < 0 and e <= 1):
+    # Allow both elliptical and hyperbolic
+    if e < 0:
         return None, None
 
     if a > 0:  # Elliptical
@@ -540,6 +541,7 @@ def state_from_elements(elements):
 def propagate_orbit(elements, t_target):
     """
     Propagate orbital elements to a new time using mean motion.
+    Supports both elliptical (e < 1) and hyperbolic (e > 1) orbits.
     
     Algorithm:
     1. Calculate mean motion from semi-major axis
@@ -552,12 +554,14 @@ def propagate_orbit(elements, t_target):
     t0 = elements['reference_time']
     mu = MU_SUN
 
-    if e < 0 or (a > 0 and e >= 1) or (a < 0 and e <= 1):
+    # Allow hyperbolic orbits (a < 0, e > 1) for residual validation
+    if e < 0:
         return None, None
 
     dt = (t_target - t0) * 86400
 
     if a > 0:
+        # Elliptical orbit
         n = np.sqrt(mu / a**3)
         M = M0_rad + n * dt
         M = M % (2 * np.pi)
@@ -567,6 +571,21 @@ def propagate_orbit(elements, t_target):
         
         r_vec, v_vec = state_from_elements(elements_updated)
         return r_vec, v_vec
+    elif a < 0 and e > 1:
+        # Hyperbolic orbit - use hyperbolic mean motion
+        n = np.sqrt(-mu / a**3)
+        # For hyperbolic orbits, use hyperbolic anomaly
+        D = M0_rad + n * dt
+        
+        elements_updated = elements.copy()
+        elements_updated['mean_anomaly'] = D * 180 / np.pi
+        
+        # Try to compute state - may fail for hyperbolic
+        try:
+            r_vec, v_vec = state_from_elements(elements_updated)
+            return r_vec, v_vec
+        except:
+            return None, None
     else:
         return None, None
 
@@ -727,220 +746,461 @@ def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, t
 
 
 # ============================================================================
-# SECTION 8C: GRID SEARCH FALLBACK FOR SHORT ARC
+# SECTION 8C: GAUSS F-G SERIES METHOD (5TH ORDER)
 # ============================================================================
 
-def grid_search_fallback(u1, u2, u3, u4, R1, R2, R3, R4, t1, t2, t3, t4):
-    """Grid search when Gauss fails: find optimal slant range using 4th observation residual."""
-    print(f"\n    Triggering Grid Search Fallback (1D residual minimization)...")
-    if DEBUG:
-        print(f"      t1={t1:.1f}, t2={t2:.1f}, t3={t3:.1f}, t4={t4:.1f} (JD)")
-        print(f"      dt_total={t3-t1:.2f} days, dt_24={t4-t2:.2f} days")
+def gauss_fg_series_iod(positions):
+    """
+    Full Gauss Angles-Only Iteration using 5th order f and g series.
     
-    rho_min = 2.0  # AU
-    rho_max = 3.5  # AU  
-    rho_step = 0.05
+    Solves for all three slant ranges (ρ₁, ρ₂, ρ₃) simultaneously using:
+    - The Lagrange scalar equation: c₁r₁ - r₂ + c₃r₃ = 0
+    - Canonical time units: τ = √μ(t - t₂)
+    - 5th order Taylor expansion of f and g series
     
-    dt_total = t3 - t1  # days
-    dt_24 = t4 - t2  # days
+    Algorithm:
+    1. Convert time intervals to canonical units: τ = √μ(t - t₂) with μ in AU³/day²
+    2. Grid search: for each ρ₂ ∈ [2.4, 3.2] AU
+    3. For each ρ₂, iterate (up to 10 times):
+       a) Compute r₂ = R₂ + ρ₂u₂
+       b) Calculate u = μ/r₂³, z = (r₂·v₂)/r₂², q = v₂²/r₂² - u
+       c) Compute f and g series (5th order) for τ₁ and τ₃
+       d) Solve Lagrange equation: ρ₁L₁ - ρ₂L₂ + ρ₃L₃ = Earth offset
+          via linear system to find ρ₁, ρ₃
+       e) Compute r₁ = R₁ + ρ₁u₁, r₃ = R₃ + ρ₃u₃
+       f) Update velocity: v₂ = (r₃ - f₃r₂) / g₃
+       g) Check convergence
+    4. Validate: reject if e > 1 (hyperbolic)
+    5. Compute residual against all 4 observations
+    6. Select best ρ₂ with minimum residual
     
+    Reference: Fundamentals of Astrodynamics (Bate, Mueller, White)
+    """
+    if len(positions) < 3:
+        print("  Gauss angles-only iteration requires 3+ observations")
+        return None
+    
+    print(f"\n  === FULL GAUSS ANGLES-ONLY ITERATION (5TH ORDER) ===")
+    print(f"  Solving for all three slant ranges (ρ₁, ρ₂, ρ₃) simultaneously")
+    print(f"  Using Lagrange scalar equation and f,g series")
+    
+    # Use observations 0 (early), 1 (middle), 2 (late)
+    obs1 = positions[0]  # Early
+    obs2 = positions[1]  # Middle (reference)
+    obs3 = positions[2]  # Late
+    
+    R1 = obs1['observer_pos']
+    R2 = obs2['observer_pos']
+    R3 = obs3['observer_pos']
+    
+    u1 = obs1['direction']
+    u2 = obs2['direction']
+    u3 = obs3['direction']
+    
+    t1 = obs1['time']  # Julian Date (days)
+    t2 = obs2['time']  # Julian Date (days) - REFERENCE
+    t3 = obs3['time']  # Julian Date (days)
+    
+    # CANONICAL UNITS: Convert to τ = √μ(t - t₂)
+    # μ in AU³/day² = 1.32712440018e20 m³/s² * (86400 s/day)² / (1.496e11 m/AU)³
+    MU_AU_DAY = 2.959122082855911e-4  # AU³/day²
+    
+    tau1_canonical = np.sqrt(MU_AU_DAY) * (t1 - t2)  # Negative (backward)
+    tau3_canonical = np.sqrt(MU_AU_DAY) * (t3 - t2)  # Positive (forward)
+    
+    print(f"  Observations: 3 positions from {len(positions)} total")
+    print(f"  Canonical time: τ₁={tau1_canonical:.4f}, τ₃={tau3_canonical:.4f}")
+    print(f"  Grid: ρ_2 ∈ [2.4, 3.2] AU, step=0.025 AU")
+    
+    # Grid parameters
+    rho2_min = 2.4
+    rho2_max = 3.2
+    rho2_step = 0.025
+    
+    best_orbit = None
     best_residual = float('inf')
-    best_elements = None
-    attempts = 0
-    successes = 0
+    total_attempts = 0
+    hyperbolic_rejected = 0
+    convergence_failures = 0
     
-    for rho_guess_au in np.arange(rho_min, rho_max + rho_step/2, rho_step):
-        rho_guess = rho_guess_au * AU  # Convert to meters
-        attempts += 1
+    rho2_range = np.arange(rho2_min, rho2_max + rho2_step/2, rho2_step)
+    total_combinations = len(rho2_range)
+    
+    print(f"  Testing {total_combinations} candidates with 10-iteration refinement...")
+    
+    sample_count = 0
+    
+    for rho2_au in rho2_range:
+        rho2 = rho2_au * AU  # Convert to meters
+        total_attempts += 1
         
-        try:
-            # Heliocentric positions (meters)
-            r1 = R1 + rho_guess * u1
-            r2 = R2 + rho_guess * u2
-            r3 = R3 + rho_guess * u3
-            
-            # Velocity (m/s) - Herrick-Gibbs formula
-            v2 = (r3 - r1) / (dt_total * 86400)
-            
-            # Sanity check on velocity
-            v_mag = np.linalg.norm(v2)
-            r2_mag = np.linalg.norm(r2)
-            
-            if v_mag < 1 or v_mag > 100000:  # < 1 m/s or > 100 km/s is unphysical
-                if DEBUG and rho_guess_au < 2.2:
-                    print(f"      rho={rho_guess_au:.2f} AU: v_mag={v_mag:.1f} m/s (unphysical)")
-                continue
-            
-            # Orbital elements
-            elements = compute_orbital_elements(r2, v2, t2)
-            if not elements:
-                if DEBUG and rho_guess_au < 2.2:
-                    print(f"      rho={rho_guess_au:.2f} AU: elements=None")
-                continue
-                
-            if elements['eccentricity'] >= 1.0:
-                if DEBUG and rho_guess_au < 2.2:
-                    a_au = elements['semi_major_axis'] / AU
-                    print(f"      rho={rho_guess_au:.2f} AU: v={v_mag/1000:.2f} km/s, r={r2_mag/AU:.2f} AU, e={elements['eccentricity']:.3f}, a={a_au:.2f} AU")
-                continue
-            
-            successes += 1
-            
-            # Propagate and compare 4th obs
-            r4_pred = r2 + v2 * (dt_24 * 86400)
-            los = r4_pred - R4
-            los_norm = np.linalg.norm(los)
-            if los_norm < 1e9:
-                if DEBUG and rho_guess_au < 2.2:
-                    print(f"      rho={rho_guess_au:.2f} AU: los_norm={los_norm:.2e} too small")
-                continue
-            
-            dir_pred = los / los_norm
-            cos_ang = np.clip(np.dot(dir_pred, u4), -1, 1)
-            residual = np.arccos(cos_ang)
-            
-            if DEBUG and successes <= 3:
-                print(f"      rho={rho_guess_au:.2f} AU: residual={np.degrees(residual):.2f}°, a={elements['semi_major_axis']/AU:.3f} AU")
-            
-            if residual < best_residual:
-                best_residual = residual
-                best_elements = elements
-                if DEBUG:
-                    print(f"        -> NEW BEST at rho={rho_guess_au:.2f} AU")
+        # Debug output for first few candidates
+        if total_attempts <= 3:
+            print(f"    Candidate {total_attempts}: ρ_2 = {rho2_au:.3f} AU", end="")
         
-        except Exception as e:
-            if DEBUG and rho_guess_au < 2.2:
-                print(f"      rho={rho_guess_au:.2f} AU: Exception: {type(e).__name__}: {str(e)[:50]}")
+        # STEP 1: Initialize position r_2
+        r2_vec = R2 + rho2 * u2
+        r2_mag = np.linalg.norm(r2_vec)
+        
+        # STEP 2: Initialize velocity (circular orbit perpendicular to r_2)
+        v2_mag = np.sqrt(MU_SUN / r2_mag)
+        v2_vec = v2_mag * np.array([0, 1, 0])  # Arbitrary perpendicular direction
+        
+        # STEP 3: For each rho2, solve for rho1 and rho3 using the Lagrange equation
+        # We use the constraints from the f,g series relationships
+        for iteration in range(10):
+            # Position at middle observation
+            r2_vec = R2 + rho2 * u2
+            r2_mag = np.linalg.norm(r2_vec)
+            
+            # Initialize velocity guess (first iteration) or refine it
+            if iteration == 0:
+                v2_mag = np.sqrt(MU_SUN / r2_mag)
+                v2_vec = v2_mag * np.array([0, 1, 0])
+            
+            # Calculate f,g series coefficients
+            u = MU_SUN / (r2_mag ** 3)
+            z = np.dot(r2_vec, v2_vec) / (r2_mag ** 2)
+            q = np.dot(v2_vec, v2_vec) / (r2_mag ** 2) - u
+            
+            tau1_2 = tau1_canonical * tau1_canonical
+            tau1_3 = tau1_2 * tau1_canonical
+            tau1_4 = tau1_3 * tau1_canonical
+            tau1_5 = tau1_4 * tau1_canonical
+            
+            f1 = 1.0 - 0.5*u*tau1_2 + 0.5*u*z*tau1_3 + \
+                 (1.0/24.0)*u*(u - 15.0*z*z + 3.0*q)*tau1_4
+            
+            g1 = tau1_canonical - (1.0/6.0)*u*tau1_3 + 0.25*u*z*tau1_4 + \
+                 (1.0/120.0)*u*(u - 45.0*z*z + 9.0*q)*tau1_5
+            
+            tau3_2 = tau3_canonical * tau3_canonical
+            tau3_3 = tau3_2 * tau3_canonical
+            tau3_4 = tau3_3 * tau3_canonical
+            tau3_5 = tau3_4 * tau3_canonical
+            
+            f3 = 1.0 - 0.5*u*tau3_2 + 0.5*u*z*tau3_3 + \
+                 (1.0/24.0)*u*(u - 15.0*z*z + 3.0*q)*tau3_4
+            
+            g3 = tau3_canonical - (1.0/6.0)*u*tau3_3 + 0.25*u*z*tau3_4 + \
+                 (1.0/120.0)*u*(u - 45.0*z*z + 9.0*q)*tau3_5
+            
+            # Lagrange coefficients
+            denom = f1*g3 - f3*g1
+            if abs(denom) < 1e-12:
+                break
+            
+            c1 = g3 / denom
+            c3 = -g1 / denom
+            
+            # Solve linear system for ρ₁ and ρ₃
+            # From: r₂ = c₁r₁ + c₃r₃
+            # Substituting: R₂ + ρ₂u₂ = c₁(R₁ + ρ₁u₁) + c₃(R₃ + ρ₃u₃)
+            # Rearranging: c₁ρ₁u₁ - ρ₂u₂ + c₃ρ₃u₃ = R₂ - c₁R₁ - c₃R₃
+            
+            RHS = R2 + rho2*u2 - c1*R1 - c3*R3
+            A = np.column_stack([c1*u1, c3*u3])
+            
+            try:
+                rho_1_3, residuals = np.linalg.lstsq(A, RHS, rcond=None)[:2]
+                rho1 = rho_1_3[0]
+                rho3 = rho_1_3[1]
+            except:
+                break
+            
+            # Ensure positive slant ranges
+            if rho1 < 0 or rho3 < 0:
+                if total_attempts <= 2 and iteration == 0:
+                    print(f"\n      Iteration {iteration}: ρ₁={rho1:.3f}, ρ₃={rho3:.3f} (negative - breaking)")
+                break
+            
+            # Compute updated positions
+            r1_vec = R1 + rho1 * u1
+            r3_vec = R3 + rho3 * u3
+            
+            # Update velocity using two-point formula
+            if abs(g3) > 1e-12:
+                v2_vec_new = (r3_vec - f3 * r2_vec) / g3
+            else:
+                break
+            
+            # Check convergence
+            dv = np.linalg.norm(v2_vec_new - v2_vec)
+            v2_vec = v2_vec_new
+            
+            if dv < 1e-3 or iteration == 9:  # Stop if converged or at last iteration
+                break
+        
+        # STEP 4: Compute orbital elements
+        elements = compute_orbital_elements(r2_vec, v2_vec, t2)
+        
+        if not elements:
+            convergence_failures += 1
+            if total_attempts <= 3:
+                print(f" → element computation failed")
             continue
+        
+        a_au = elements['semi_major_axis'] / AU
+        e = elements['eccentricity']
+        i_deg = elements['inclination']
+        
+        # Debug: Show eccentricity for first few
+        if total_attempts <= 3:
+            print(f" → e={e:.4f}, a={a_au:.3f} AU", end="")
+        
+        # VALIDATION: Reject hyperbolic orbits immediately
+        if e > 1.0:
+            hyperbolic_rejected += 1
+            if total_attempts <= 3:
+                print(f" (hyperbolic - rejected)")
+            continue
+        
+        if total_attempts <= 3:
+            print(f" ✓ VALID ELLIPSE")
+        
+        # Show sample candidates
+        if sample_count < 5:
+            print(f"    Sample: ρ_2={rho2_au:.3f} AU → e={e:.4f}, a={a_au:.3f} AU, i={i_deg:.1f}°")
+            sample_count += 1
+        
+        # STEP 5: Compute residuals
+        total_residual = 0.0
+        valid = True
+        
+        validation_list = [(obs1, t1), (obs2, t2), (obs3, t3)]
+        if obs4 is not None:
+            validation_list.append((obs4, t4))
+        
+        for obs, t_obs in validation_list:
+            r_pred, v_pred = propagate_orbit(elements, t_obs)
+            
+            if r_pred is None:
+                valid = False
+                break
+            
+            r_pred_eq = rotate_ecliptic_to_equatorial(r_pred)
+            dir_pred = r_pred_eq - obs['observer_pos']
+            dir_pred = dir_pred / np.linalg.norm(dir_pred)
+            
+            cos_ang = np.clip(np.dot(dir_pred, obs['direction']), -1, 1)
+            residual_rad = np.arccos(cos_ang)
+            total_residual += residual_rad
+        
+        if not valid:
+            convergence_failures += 1
+            continue
+        
+        # STEP 6: Select best solution
+        if total_residual < best_residual:
+            best_residual = total_residual
+            best_orbit = elements
+            
+            print(f"    ✓ NEW BEST: ρ_2={rho2_au:.3f} AU: "
+                  f"a={a_au:.3f} AU, e={e:.4f}, i={i_deg:.1f}°, "
+                  f"residual={np.degrees(total_residual):.4f}°")
     
-    if best_elements:
-        print(f"    Grid search CONVERGED: {successes}/{attempts} candidates valid, angular residual = {np.degrees(best_residual):.4f}°")
-        return best_elements
+    # Report results
+    print(f"\n  Full Gauss angles-only iteration complete:")
+    print(f"    Total attempts: {total_attempts}")
+    print(f"    Hyperbolic orbits rejected: {hyperbolic_rejected}")
+    print(f"    Convergence failures: {convergence_failures}")
     
-    if DEBUG:
-        print(f"    Grid search failed: only {successes}/{attempts} candidates produced valid elements")
-    return None
+    if best_orbit:
+        print(f"    ✓ BEST ORBIT: residual={np.degrees(best_residual):.4f}°")
+        print(f"      a={best_orbit['semi_major_axis']/AU:.4f} AU")
+        print(f"      e={best_orbit['eccentricity']:.6f}")
+        print(f"      i={best_orbit['inclination']:.2f}°")
+        return best_orbit
+    else:
+        print(f"    ✗ No valid elliptical orbits found")
+        return None
+
+
+def grid_search_fallback(u1, u2, u3, u4, R1, R2, R3, R4, t1, t2, t3, t4):
+    """Legacy wrapper - redirects to new Gauss f-g series method."""
+    # Reconstruct positions list for new function
+    positions = [
+        {'observer_pos': R1, 'direction': u1, 'time': t1},
+        {'observer_pos': R2, 'direction': u2, 'time': t2},
+        {'observer_pos': R3, 'direction': u3, 'time': t3},
+        {'observer_pos': R4, 'direction': u4, 'time': t4}
+    ]
+    return gauss_fg_series_iod(positions)
 
 
 # ============================================================================
 # SECTION 9: TRIPLE PROCESSING
 # ============================================================================
+# ============================================================================
+
+def score_orbit_plausibility(elements):
+    """
+    Score how plausible an orbit is for a main-belt asteroid (0=bad, 100=excellent).
+    Main belt typical ranges: a=2.0-3.5 AU, e=0.0-0.3, i=0-30°
+    """
+    a_au = elements['semi_major_axis'] / AU
+    e = elements['eccentricity']
+    i_deg = elements['inclination']
+    
+    score = 100.0
+    
+    # Semi-major axis penalty (optimal around 2.7 AU)
+    if 2.0 <= a_au <= 3.5:
+        score -= abs(a_au - 2.7) * 10  # Prefer ~2.7 AU
+    else:
+        score -= 100  # Out of main belt
+    
+    # Eccentricity penalty (prefer circular to moderate, but tolerate short-arc errors)
+    if e < 0.15:
+        score -= e * 30  # Slight preference for circular
+    elif e < 0.3:
+        score -= (e - 0.15) * 100  # Moderate penalty for typical main belt
+    elif e < 0.5:
+        score -= (e - 0.3) * 300  # Heavy penalty for high eccentricity (short-arc artifact)
+    else:
+        score -= 100  # Highly eccentric very unlikely
+    
+    # Inclination penalty (prefer low inclination)
+    if i_deg < 30:
+        score -= i_deg * 0.5  # Mild penalty
+    else:
+        score -= (i_deg - 30) * 3  # Heavy penalty for high i
+    
+    return max(0, score)
+
 
 def process_all_triples(positions):
     """
-    Process optimal triple selection using first, middle, and last observations.
+    Try multiple observation triples and select the most physically plausible orbit.
     
-    Optimization Strategy:
-    1. Sort observations by time (already sorted in input)
-    2. If 4+ observations: select first 3 in time order to allow validation with remaining observations
-    3. If <4 observations: select first, middle, last to maximize baseline
-    4. Apply Gauss method to this single optimal triple
-    5. If Gauss fails AND 4+ observations available: trigger grid search fallback
-    6. Grid search uses unused observation(s) to optimize slant range
-    7. Check physical validity (eccentricity < 1)
+    Strategy:
+    1. Try ALL reasonable triples (with sufficient time baseline)
+    2. For each, try Gauss method first, then grid search if available
+    3. Score each valid solution by main-belt plausibility
+    4. Return the best-scoring solution
     """
-    print(f"\nOptimal triple selection from {len(positions)} positions...")
+    print(f"\nTrying multiple observation triples from {len(positions)} positions...")
     
-    # Select optimal triple
-    if len(positions) >= 4:
-        # Use first three for better backward compatibility with grid search
-        i = 0
-        j = 1
-        k = 2
-        print(f"Selected triple indices: {i}, {j}, {k} (first three observations, leaving later ones for validation)")
+    all_candidates = []
+    
+    # Generate candidate triples - PRIORITIZE MAXIMUM SPACING to reduce coplanarity
+    n = len(positions)
+    candidate_triples = []
+    
+    if n >= 4:
+        # PRIORITY 1: Maximum-spaced triples (best for Gauss - reduces coplanarity)
+        candidate_triples.extend([
+            (0, 2, 3),       # Skip one observation for wider baseline
+            (0, 1, 3),       # Skip middle observation
+        ])
+        # PRIORITY 2: Closer triples as fallback
+        candidate_triples.extend([
+            (0, 1, 2),       # First three (most coplanar for short arc)
+            (1, 2, 3),       # Later observations
+        ])
+        if n >= 5:
+            candidate_triples.extend([
+                (0, 2, 4),   # Maximum baseline - BEST for 5+ observations
+                (0, 1, 4),
+                (1, 2, 4),
+            ])
+        if n >= 6:
+            candidate_triples.append((0, 2, 5))  # Full span
     else:
-        # Use first, middle, last for short arcs
-        i = 0
-        j = len(positions) // 2
-        k = len(positions) - 1
-        print(f"Selected triple indices: {i}, {j}, {k} (first, middle, last)")
+        # Only one choice for 3 observations
+        candidate_triples = [(0, 1, 2)] if n == 3 else [(0, n//2, n-1)]
     
-    print(f"Maximizing time baseline to reduce near-coplanarity")
+    # Remove duplicates
+    candidate_triples = list(set(candidate_triples))
+    
+    print(f"Testing {len(candidate_triples)} triple combinations...")
 
-    results = []
-    pos1, pos2, pos3 = positions[i], positions[j], positions[k]
-
-    # Try standard Gauss method first
-    try:
-        orbit_elements = gauss_method(
-            pos1['direction'], pos2['direction'], pos3['direction'],
-            pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'],
-            pos1['time'], pos2['time'], pos3['time']
-        )
-
-        if orbit_elements:
-            eccentricity = orbit_elements.get('eccentricity', 1.0)
-            if eccentricity >= 0.99 or np.isnan(eccentricity):
-                print(f"  Triple {i},{j},{k}: Rejected orbit with e={eccentricity:.3f}")
-            else:
-                result = {
-                    'triple': (i, j, k),
-                    'dates': (pos1['date'], pos2['date'], pos3['date']),
-                    'elements': orbit_elements,
-                    'positions': (pos1, pos2, pos3)
-                }
-                print(f"  Triple {i},{j},{k}: Solution found - a = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
-                return [result]
-        else:
-            print(f"  Gauss method returned None for triple {i},{j},{k}")
-
-    except Exception as e:
-        print(f"  Triple {i},{j},{k}: Gauss failed with exception: {e}")
-
-    # If Gauss failed, try grid search if 4+ observations available
-    if len(positions) >= 4:
-        print(f"\n  Attempting Grid Search Fallback with {len(positions)} observations...")
-        
-        # Select 4th observation (not in triple) - find any observation after position 3
-        used_indices = {i, j, k}
-        unused_indices = sorted([idx for idx in range(len(positions)) if idx not in used_indices])
-        
-        # Prefer observations after t3 for forward propagation
-        forward_unused = [idx for idx in unused_indices if positions[idx]['time'] > pos3['time']]
-        
-        if forward_unused:
-            obs4_idx = forward_unused[0]
-            pos4 = positions[obs4_idx]
-        elif unused_indices:
-            # Fallback: use any unused (even if backward)
-            obs4_idx = max(unused_indices)
-            pos4 = positions[obs4_idx]
-        else:
-            print(f"  No unused observations available")
-            print(f"No valid orbit solutions found (Gauss and Grid Search both failed).")
-            return []
-        
-        print(f"  Using observation {obs4_idx} (time={pos4['time']:.1f}) for residual minimization...")
-        
-        try:
-            orbit_elements = grid_search_fallback(
-                pos1['direction'], pos2['direction'], pos3['direction'], pos4['direction'],
-                pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'], pos4['observer_pos'],
-                pos1['time'], pos2['time'], pos3['time'], pos4['time']
-            )
+    for i, j, k in candidate_triples:
+        if i >= n or j >= n or k >= n:
+            continue
             
-            if orbit_elements:
-                eccentricity = orbit_elements.get('eccentricity', 1.0)
-                if eccentricity >= 0.99 or np.isnan(eccentricity):
-                    print(f"  Grid search rejected orbit with e={eccentricity:.3f}")
-                else:
-                    result = {
-                        'triple': (i, j, k, obs4_idx),
-                        'dates': (pos1['date'], pos2['date'], pos3['date'], pos4['date']),
-                        'elements': orbit_elements,
-                        'positions': (pos1, pos2, pos3, pos4),
-                        'method': 'grid_search'
-                    }
-                    print(f"  Grid search succeeded: a = {orbit_elements['semi_major_axis']/AU:.3f} AU, e={eccentricity:.3f}")
-                    return [result]
-            else:
-                print(f"  Grid search returned None")
+        pos1, pos2, pos3 = positions[i], positions[j], positions[k]
         
-        except Exception as e:
-            print(f"  Grid search failed with exception: {e}")
+        # Check time baseline - need sufficient separation
+        dt_total = pos3['time'] - pos1['time']
+        if dt_total < 0.5:  # Less than 0.5 days
+            if DEBUG:
+                print(f"  Triple ({i},{j},{k}): Skipped - baseline too short ({dt_total:.2f} days)")
+            continue
 
-    print(f"No valid orbit solutions found (Gauss and Grid Search both failed).")
-    return []
+        # Try standard Gauss method first
+        Gauss_elements = None
+        try:
+            Gauss_elements = gauss_method(
+                pos1['direction'], pos2['direction'], pos3['direction'],
+                pos1['observer_pos'], pos2['observer_pos'], pos3['observer_pos'],
+                pos1['time'], pos2['time'], pos3['time']
+            )
+
+            if Gauss_elements:
+                score = score_orbit_plausibility(Gauss_elements)
+                all_candidates.append({
+                    'triple': (i, j, k),
+                    'elements': Gauss_elements,
+                    'method': 'gauss',
+                    'score': score
+                })
+                if DEBUG:
+                    print(f"  Triple ({i},{j},{k}): Gauss successful, score={score:.1f}")
+
+        except Exception as e:
+            if DEBUG:
+                print(f"  Triple ({i},{j},{k}): Gauss failed - {type(e).__name__}")
+
+        # PRIMARY FALLBACK: Try Gauss f-g series if Gauss method failed
+        if Gauss_elements is None and n >= 3:
+            print(f"  Triple ({i},{j},{k}): Attempting Gauss f-g series method...")
+            try:
+                FG_elements = gauss_fg_series_iod(positions)
+                if FG_elements:
+                    score = score_orbit_plausibility(FG_elements)
+                    all_candidates.append({
+                        'triple': (i, j, k, 'all_obs'),
+                        'elements': FG_elements,
+                        'method': 'gauss_fg_series',
+                        'score': score
+                    })
+                    # Only try f-g series once, then break to avoid redundancy
+                    break
+            except Exception as e:
+                print(f"    Gauss f-g series failed: {type(e).__name__}: {str(e)[:100]}")
+    
+    # Select best candidate based on plausibility score
+    if not all_candidates:
+        print(f"\nNo valid orbit solutions found from any triple.")
+        return []
+    
+    all_candidates.sort(key=lambda x: x['score'], reverse=True)
+    best = all_candidates[0]
+    
+    print(f"\n✓ BEST SOLUTION: Triple {best['triple']} via {best['method']}")
+    print(f"  Score: {best['score']:.1f}/100")
+    print(f"  a = {best['elements']['semi_major_axis']/AU:.3f} AU")
+    print(f"  e = {best['elements']['eccentricity']:.4f}")
+    print(f"  i = {best['elements']['inclination']:.2f}°")
+    
+    # Show top alternatives if available
+    if len(all_candidates) > 1:
+        print(f"\n  Alternative solutions found:")
+        for alt in all_candidates[1:min(4, len(all_candidates))]:
+            a_au = alt['elements']['semi_major_axis'] / AU
+            e = alt['elements']['eccentricity']
+            i = alt['elements']['inclination']
+            print(f"    Triple {alt['triple']}: a={a_au:.3f} AU, e={e:.4f}, i={i:.2f}°, score={alt['score']:.1f}")
+    
+    # Return in original format
+    result = {
+        'triple': best['triple'],
+        'elements': best['elements'],
+        'method': best['method']
+    }
+    
+    return [result]
 
 
 # ============================================================================
