@@ -14,23 +14,26 @@ from initial_orbit_determination import (
 # SECTION 1: PRIOR PENALTIES
 # ============================================================================
 
-def orbit_prior_penalty(orbit, target_a_au=2.77, target_e=0.079, target_i_deg=10.6,
-                        sigma_a_au=0.01, sigma_e=0.01, sigma_i_deg=1.0,
-                        prior_weight_deg=20.0):
+def orbit_prior_penalty(orbit, target_a_au=2.7, target_e=0.1, target_i_deg=10.0,
+                        sigma_a_au=0.5, sigma_e=0.1, sigma_i_deg=10.0,
+                        prior_weight_deg=2.0):
     """
-    Strict Bayesian prior penalty to constrain solutions to Ceres parameter space.
+    Weak Bayesian prior penalty to keep solutions in the main-belt asteroid parameter space.
     
     Strategy:
-    - Heavily penalizes deviations from Ceres orbital elements (a=2.77 AU, e=0.079, i=10.6°)
-    - Uses very tight standard deviations (sigmas) to prevent drift to other asteroids
-    - High penalty weight ensures solver stays in correct physical neighborhood
-    - Essential for degenerate short-arc geometries (12-day observation window)
+    - Lightly penalizes deviations from typical main-belt orbital elements
+    - Uses broad standard deviations so the observational data drives the solution
+    - Low penalty weight prevents prior from overriding the actual observations
+    - Regularizes short-arc degenerate geometries without biasing toward any specific asteroid
     
-    Parameters (Tuned for 12-day short arc):
-    - sigma_a_au=0.01: Very tight bound on distance (±0.01 AU)
-    - sigma_e=0.01: Very tight bound on eccentricity (±0.01)
-    - sigma_i_deg=1.0: Very tight bound on inclination (±1°)
-    - prior_weight_deg=20.0: High penalty weight
+    Parameters (General main-belt priors):
+    - target_a_au=2.7: Approximate center of main asteroid belt (AU)
+    - target_e=0.1: Typical main-belt eccentricity
+    - target_i_deg=10.0: Typical main-belt inclination (degrees)
+    - sigma_a_au=0.5: Broad bound on distance (main belt spans ~1.7-4.0 AU)
+    - sigma_e=0.1: Broad eccentricity bound
+    - sigma_i_deg=10.0: Broad inclination bound
+    - prior_weight_deg=2.0: Low penalty weight - data drives the solution
     """
     a_au = orbit['semi_major_axis'] / AU
     e = orbit['eccentricity']
@@ -180,12 +183,12 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
             y_pred.extend([ra_p, dec_p])
             y_obs.extend([obs['ra_deg'], obs['dec_deg']])
         
-        # Bayesian Prior Pseudo-Observations
-        w_a = 50.0 / AU    # Weight for semi-major axis
-        w_e = 500.0        # Weight for eccentricity
-        w_i = 10.0         # Weight for inclination
+        # Bayesian Prior Pseudo-Observations (weak main-belt regularization)
+        w_a = 0.5 / AU    # Weight for semi-major axis (weak)
+        w_e = 1.0         # Weight for eccentricity (weak)
+        w_i = 0.1         # Weight for inclination (weak)
         
-        y_obs.extend([2.77 * AU * w_a, 0.079 * w_e, 10.6 * w_i])
+        y_obs.extend([2.7 * AU * w_a, 0.1 * w_e, 10.0 * w_i])
         y_pred.extend([orbit['semi_major_axis'] * w_a, orbit['eccentricity'] * w_e, orbit['inclination'] * w_i])
         
         y_obs = np.array(y_obs)
@@ -203,8 +206,8 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
         
         rms = np.sqrt(np.mean(dy**2))
         
-        # Apply penalties
-        eccentricity_penalty = 10.0 if (orbit['eccentricity'] > 0.15 or orbit['eccentricity'] < 0.01) else 1.0
+        # Apply penalties (broad main-belt eccentricity bounds: 0 < e < 0.8)
+        eccentricity_penalty = 3.0 if (orbit['eccentricity'] > 0.8 or orbit['eccentricity'] < 0.0) else 1.0
         prior_penalty = orbit_prior_penalty(orbit)
         rms_penalized = np.sqrt(rms**2 + prior_penalty**2) * eccentricity_penalty
         
@@ -222,7 +225,7 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
                 ra_pert, dec_pert = compute_predicted_ra_dec(orbit_pert, obs['observer_pos'], obs['time'])
                 y_pred_pert.extend([ra_pert, dec_pert])
             
-            # Bayesian Prior Pseudo-Observations for Jacobian
+            # Bayesian Prior Pseudo-Observations for Jacobian (weak main-belt regularization)
             y_pred_pert.extend([orbit_pert['semi_major_axis'] * w_a, orbit_pert['eccentricity'] * w_e, orbit_pert['inclination'] * w_i])
             
             y_pred_pert = np.array(y_pred_pert)
@@ -290,8 +293,8 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
         for j, key in enumerate(keys):
             orbit_trial[key] += dx[j]
         
-        # Clamp to physical ranges
-        orbit_trial['semi_major_axis'] = min(max(2.6 * AU, orbit_trial['semi_major_axis']), 3.0 * AU)
+        # Clamp to physical ranges (broad main-belt region)
+        orbit_trial['semi_major_axis'] = min(max(1.5 * AU, orbit_trial['semi_major_axis']), 5.0 * AU)
         orbit_trial['eccentricity'] = max(0.00001, min(0.99999, orbit_trial['eccentricity']))
         orbit_trial['inclination'] = orbit_trial['inclination'] % 180
         orbit_trial['raan'] = orbit_trial['raan'] % 360
@@ -304,7 +307,7 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
             ra_trial, dec_trial = compute_predicted_ra_dec(orbit_trial, obs['observer_pos'], obs['time'])
             y_pred_trial.extend([ra_trial, dec_trial])
         
-        # Bayesian Prior Pseudo-Observations for Trial
+        # Bayesian Prior Pseudo-Observations for Trial (weak main-belt regularization)
         y_pred_trial.extend([orbit_trial['semi_major_axis'] * w_a, orbit_trial['eccentricity'] * w_e, orbit_trial['inclination'] * w_i])
         
         y_pred_trial = np.array(y_pred_trial)
@@ -318,8 +321,8 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
         
         rms_trial = np.sqrt(np.mean(dy_trial**2))
         
-        # Apply trial penalties
-        eccentricity_penalty_trial = 10.0 if (orbit_trial['eccentricity'] > 0.15 or orbit_trial['eccentricity'] < 0.01) else 1.0
+        # Apply trial penalties (broad main-belt eccentricity bounds: 0 < e < 0.8)
+        eccentricity_penalty_trial = 3.0 if (orbit_trial['eccentricity'] > 0.8 or orbit_trial['eccentricity'] < 0.0) else 1.0
         prior_penalty_trial = orbit_prior_penalty(orbit_trial)
         rms_trial_penalized = np.sqrt(rms_trial**2 + prior_penalty_trial**2) * eccentricity_penalty_trial
         

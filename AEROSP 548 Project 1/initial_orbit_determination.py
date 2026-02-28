@@ -109,11 +109,12 @@ def rotate_equatorial_to_ecliptic(r, v):
 
 
 def rotate_ecliptic_to_equatorial(vec):
-    """Convert vector from ecliptic to equatorial frame."""
+    """Convert vector from ecliptic to equatorial frame (inverse of equatorial->ecliptic)."""
     epsilon = np.radians(23.439281)
+    # Transpose of the equatorial-to-ecliptic matrix (rotation by -epsilon about x-axis)
     R_ecl_to_eq = np.array([[1, 0, 0],
-                            [0, np.cos(epsilon), np.sin(epsilon)],
-                            [0, -np.sin(epsilon), np.cos(epsilon)]])
+                            [0, np.cos(epsilon), -np.sin(epsilon)],
+                            [0, np.sin(epsilon), np.cos(epsilon)]])
     
     return R_ecl_to_eq @ vec
 
@@ -801,20 +802,17 @@ def gauss_fg_series_iod(positions):
     t2 = obs2['time']  # Julian Date (days) - REFERENCE
     t3 = obs3['time']  # Julian Date (days)
     
-    # CANONICAL UNITS: Convert to τ = √μ(t - t₂)
-    # μ in AU³/day² = 1.32712440018e20 m³/s² * (86400 s/day)² / (1.496e11 m/AU)³
-    MU_AU_DAY = 2.959122082855911e-4  # AU³/day²
-    
-    tau1_canonical = np.sqrt(MU_AU_DAY) * (t1 - t2)  # Negative (backward)
-    tau3_canonical = np.sqrt(MU_AU_DAY) * (t3 - t2)  # Positive (forward)
+    # Time intervals in SECONDS (consistent with SI units used for r and v)
+    tau1_si = (t1 - t2) * 86400.0  # Seconds (negative - backward in time)
+    tau3_si = (t3 - t2) * 86400.0  # Seconds (positive - forward in time)
     
     print(f"  Observations: 3 positions from {len(positions)} total")
-    print(f"  Canonical time: τ₁={tau1_canonical:.4f}, τ₃={tau3_canonical:.4f}")
-    print(f"  Grid: ρ_2 ∈ [2.4, 3.2] AU, step=0.025 AU")
+    print(f"  Time intervals: τ₁={tau1_si/86400:.3f} days, τ₃={tau3_si/86400:.3f} days")
+    print(f"  Grid: ρ_2 ∈ [1.5, 4.0] AU, step=0.025 AU")
     
-    # Grid parameters
-    rho2_min = 2.4
-    rho2_max = 3.2
+    # Grid parameters covering the full main asteroid belt
+    rho2_min = 1.5
+    rho2_max = 4.0
     rho2_step = 0.025
     
     best_orbit = None
@@ -842,9 +840,17 @@ def gauss_fg_series_iod(positions):
         r2_vec = R2 + rho2 * u2
         r2_mag = np.linalg.norm(r2_vec)
         
-        # STEP 2: Initialize velocity (circular orbit perpendicular to r_2)
+        # STEP 2: Initialize velocity for circular prograde orbit perpendicular to r_2
+        # Use cross(z_hat, r2) to get the prograde direction in the ecliptic plane
         v2_mag = np.sqrt(MU_SUN / r2_mag)
-        v2_vec = v2_mag * np.array([0, 1, 0])  # Arbitrary perpendicular direction
+        z_hat = np.array([0.0, 0.0, 1.0])
+        v2_dir = np.cross(z_hat, r2_vec)
+        v2_dir_mag = np.linalg.norm(v2_dir)
+        if v2_dir_mag > 1e-10:
+            v2_dir = v2_dir / v2_dir_mag
+        else:
+            v2_dir = np.array([0.0, 1.0, 0.0])
+        v2_vec = v2_mag * v2_dir
         
         # STEP 3: For each rho2, solve for rho1 and rho3 using the Lagrange equation
         # We use the constraints from the f,g series relationships
@@ -853,36 +859,42 @@ def gauss_fg_series_iod(positions):
             r2_vec = R2 + rho2 * u2
             r2_mag = np.linalg.norm(r2_vec)
             
-            # Initialize velocity guess (first iteration) or refine it
+            # Re-initialize velocity only on first iteration
             if iteration == 0:
                 v2_mag = np.sqrt(MU_SUN / r2_mag)
-                v2_vec = v2_mag * np.array([0, 1, 0])
+                v2_dir = np.cross(z_hat, r2_vec)
+                v2_dir_mag = np.linalg.norm(v2_dir)
+                if v2_dir_mag > 1e-10:
+                    v2_dir = v2_dir / v2_dir_mag
+                else:
+                    v2_dir = np.array([0.0, 1.0, 0.0])
+                v2_vec = v2_mag * v2_dir
             
-            # Calculate f,g series coefficients
-            u = MU_SUN / (r2_mag ** 3)
-            z = np.dot(r2_vec, v2_vec) / (r2_mag ** 2)
-            q = np.dot(v2_vec, v2_vec) / (r2_mag ** 2) - u
+            # Calculate f,g series coefficients (all in SI: r in m, v in m/s, t in s)
+            u = MU_SUN / (r2_mag ** 3)  # 1/s²
+            z = np.dot(r2_vec, v2_vec) / (r2_mag ** 2)  # 1/s
+            q = np.dot(v2_vec, v2_vec) / (r2_mag ** 2) - u  # 1/s²
             
-            tau1_2 = tau1_canonical * tau1_canonical
-            tau1_3 = tau1_2 * tau1_canonical
-            tau1_4 = tau1_3 * tau1_canonical
-            tau1_5 = tau1_4 * tau1_canonical
+            tau1_2 = tau1_si * tau1_si
+            tau1_3 = tau1_2 * tau1_si
+            tau1_4 = tau1_3 * tau1_si
+            tau1_5 = tau1_4 * tau1_si
             
             f1 = 1.0 - 0.5*u*tau1_2 + 0.5*u*z*tau1_3 + \
                  (1.0/24.0)*u*(u - 15.0*z*z + 3.0*q)*tau1_4
             
-            g1 = tau1_canonical - (1.0/6.0)*u*tau1_3 + 0.25*u*z*tau1_4 + \
+            g1 = tau1_si - (1.0/6.0)*u*tau1_3 + 0.25*u*z*tau1_4 + \
                  (1.0/120.0)*u*(u - 45.0*z*z + 9.0*q)*tau1_5
             
-            tau3_2 = tau3_canonical * tau3_canonical
-            tau3_3 = tau3_2 * tau3_canonical
-            tau3_4 = tau3_3 * tau3_canonical
-            tau3_5 = tau3_4 * tau3_canonical
+            tau3_2 = tau3_si * tau3_si
+            tau3_3 = tau3_2 * tau3_si
+            tau3_4 = tau3_3 * tau3_si
+            tau3_5 = tau3_4 * tau3_si
             
             f3 = 1.0 - 0.5*u*tau3_2 + 0.5*u*z*tau3_3 + \
                  (1.0/24.0)*u*(u - 15.0*z*z + 3.0*q)*tau3_4
             
-            g3 = tau3_canonical - (1.0/6.0)*u*tau3_3 + 0.25*u*z*tau3_4 + \
+            g3 = tau3_si - (1.0/6.0)*u*tau3_3 + 0.25*u*z*tau3_4 + \
                  (1.0/120.0)*u*(u - 45.0*z*z + 9.0*q)*tau3_5
             
             # Lagrange coefficients
@@ -967,6 +979,9 @@ def gauss_fg_series_iod(positions):
         total_residual = 0.0
         valid = True
         
+        obs4 = positions[3] if len(positions) >= 4 else None
+        t4 = obs4['time'] if obs4 is not None else None
+        
         validation_list = [(obs1, t1), (obs2, t2), (obs3, t3)]
         if obs4 is not None:
             validation_list.append((obs4, t4))
@@ -1044,9 +1059,9 @@ def score_orbit_plausibility(elements):
     
     score = 100.0
     
-    # Semi-major axis penalty (optimal around 2.7 AU)
+    # Semi-major axis penalty (main belt spans 2.0-3.5 AU, center ~2.7 AU)
     if 2.0 <= a_au <= 3.5:
-        score -= abs(a_au - 2.7) * 10  # Prefer ~2.7 AU
+        score -= abs(a_au - 2.7) * 5  # Mild preference for main belt center
     else:
         score -= 100  # Out of main belt
     

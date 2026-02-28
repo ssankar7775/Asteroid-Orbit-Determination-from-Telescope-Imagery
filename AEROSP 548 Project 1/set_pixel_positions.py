@@ -350,14 +350,17 @@ def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, re
     # Step 1: Get positions from previous pairs
     pair1, pair2 = pairs_list[0], pairs_list[1]
     pos1, pos2 = previous_asteroids[pair1], previous_asteroids[pair2]
-    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[0]])
-    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[0]])
+    # Use second image of each pair for RA/Dec conversion (detection occurred in second image)
+    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[1]])
+    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[1]])
     if ra1 is None or ra2 is None:
         return None
     
-    # Step 2: Extract observation times
-    date1_str, date2_str = pair1[0].split('_')[0], pair2[0].split('_')[0]
-    date3_str = img2.split('_')[0]
+    # Step 2: Extract observation times - use SECOND image dates (where detection occurred)
+    date1_str = pair1[1].split('_')[0]   # e.g., '14OCT2025'
+    date2_str = pair2[1].split('_')[0]   # e.g., '23OCT2025'
+    # Predict to img1 date (registered diff is in img1's coordinate frame)
+    date3_str = img1.split('_')[0]       # e.g., '25OCT2025'
     dates = [_parse_date(d) for d in [date1_str, date2_str, date3_str]]
     if None in dates:
         return None
@@ -376,8 +379,9 @@ def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, re
     pred_dec = dec2 + dec_vel * dt23
     print(f"    Motion: RA_vel={ra_vel:.6f}°/day, Dec_vel={dec_vel:.6f}°/day")
     
-    # Step 4: Convert predicted RA/Dec to pixel coordinates
-    mapping = mappings[img2]
+    # Step 4: Convert predicted RA/Dec to pixel coordinates using img1 mapping
+    # (registered diff image is in img1's coordinate frame)
+    mapping = mappings[img1]
     if mapping is None:
         return None
     a, b, c = mapping['coeffs_ra']
@@ -398,9 +402,9 @@ def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, re
         if dist < min_dist:
             min_dist, best_candidate = dist, (cand_x, cand_y)
     
-    # Step 6: Validate velocity consistency
+    # Step 6: Validate velocity consistency using img1 mapping
     if min_dist < 200:
-        ra3, dec3 = calculator.pixel_to_ra_dec(best_candidate[0], best_candidate[1], mappings[img2])
+        ra3, dec3 = calculator.pixel_to_ra_dec(best_candidate[0], best_candidate[1], mappings[img1])
         if ra3 is not None and dec3 is not None:
             vel_ra_check = (ra3 - ra2) / dt23
             vel_dec_check = (dec3 - dec2) / dt23
@@ -550,14 +554,35 @@ def run_set_pixel_positions():
         
         print(f"\n  Processing pair: {img1} / {img2}")
         
-        # Create difference image
-        diff = cv2.absdiff(processor.images[img1], processor.images[img2])
-        _, diff_images[pair] = cv2.threshold(diff, 30, 255, cv2.THRESH_BINARY)
+        # Create registered difference image: align img2 to img1 using reference stars
+        # This ensures background stars cancel correctly even when the telescope has shifted
+        src_pts = []  # img2 pixel positions
+        dst_pts = []  # img1 pixel positions
+        for s in ['star1', 'star2', 'star3']:
+            p1 = reference_stars[img1][s]['pixel']
+            p2 = reference_stars[img2][s]['pixel']
+            if p1[0] is not None and p2[0] is not None:
+                src_pts.append([float(p2[0]), float(p2[1])])
+                dst_pts.append([float(p1[0]), float(p1[1])])
         
-        # Create exclusion regions for reference stars (exclude detection near known star positions)
-        exclude_regions = [(reference_stars[img1][s]['pixel'][0], reference_stars[img1][s]['pixel'][1], 20)
-                          for s in ['star1', 'star2', 'star3', 'star4']
-                          if reference_stars[img1][s]['pixel'][0] is not None]
+        if len(src_pts) >= 3:
+            affine_M = cv2.getAffineTransform(np.float32(src_pts[:3]), np.float32(dst_pts[:3]))
+            h, w = processor.images[img1].shape[:2]
+            img2_registered = cv2.warpAffine(processor.images[img2], affine_M, (w, h))
+            diff_raw = cv2.absdiff(processor.images[img1], img2_registered)
+        else:
+            diff_raw = cv2.absdiff(processor.images[img1], processor.images[img2])
+        _, diff_images[pair] = cv2.threshold(diff_raw, 30, 255, cv2.THRESH_BINARY)
+        
+        # Create exclusion regions for reference stars from BOTH images
+        # When the telescope shifts between images, stars in img2 appear at different
+        # pixel positions and must also be excluded to avoid misidentification
+        exclude_regions = []
+        for img_ex in [img1, img2]:
+            for s in ['star1', 'star2', 'star3', 'star4']:
+                pixel = reference_stars[img_ex][s]['pixel']
+                if pixel[0] is not None:
+                    exclude_regions.append((pixel[0], pixel[1], 20))
         
         # Detect asteroid candidates
         candidates = processor.detect_asteroid_from_diff(diff_images[pair], exclude_regions=exclude_regions)
