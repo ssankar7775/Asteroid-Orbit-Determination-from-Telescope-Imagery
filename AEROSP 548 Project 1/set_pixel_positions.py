@@ -571,6 +571,8 @@ def run_set_pixel_positions():
             img2_registered = cv2.warpAffine(processor.images[img2], affine_M, (w, h))
             diff_raw = cv2.absdiff(processor.images[img1], img2_registered)
         else:
+            print(f"    WARNING: Only {len(src_pts)} reference star(s) available for registration "
+                  f"(need 3). Using unregistered difference image - results may be unreliable.")
             diff_raw = cv2.absdiff(processor.images[img1], processor.images[img2])
         _, diff_images[pair] = cv2.threshold(diff_raw, 30, 255, cv2.THRESH_BINARY)
         
