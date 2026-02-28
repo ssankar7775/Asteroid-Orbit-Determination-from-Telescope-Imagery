@@ -570,6 +570,161 @@ def propagate_orbit(elements, t_target):
 
 
 # ============================================================================
+# SECTION 8B: LAMBERT SOLVER (UNIVERSAL VARIABLES METHOD)
+# ============================================================================
+
+def lambert_solver(r1_vec, r2_vec, dt, mu=MU_SUN, prograde=True, max_iter=200, tol=1e-8):
+    """
+    Solve Lambert's problem using Universal Variables method (Bate, Mueller, White).
+    
+    Given two position vectors and time of flight, compute the initial velocity.
+    
+    Algorithm:
+    1. Compute geometric parameters (r1, r2, chord, transfer angle)
+    2. Initialize universal variable χ (chi)
+    3. Iterate using Newton-Raphson to solve time equation
+    4. Compute Lagrange coefficients f and g
+    5. Calculate initial velocity vector
+    
+    Args:
+        r1_vec: Initial position vector (m)
+        r2_vec: Final position vector (m)
+        dt: Time of flight (seconds)
+        mu: Gravitational parameter (m^3/s^2)
+        prograde: True for prograde orbit, False for retrograde
+        max_iter: Maximum iterations
+        tol: Convergence tolerance
+        
+    Returns:
+        v1_vec: Initial velocity vector (m/s), or None if failed
+    """
+    if dt <= 0:
+        return None
+        
+    r1 = np.linalg.norm(r1_vec)
+    r2 = np.linalg.norm(r2_vec)
+    
+    if r1 < 1e3 or r2 < 1e3:  # Less than 1 km is unphysical
+        return None
+    
+    # Compute cross product to determine transfer angle
+    cross = np.cross(r1_vec, r2_vec)
+    cos_dnu = np.dot(r1_vec, r2_vec) / (r1 * r2)
+    cos_dnu = np.clip(cos_dnu, -1.0, 1.0)
+    
+    # Transfer angle
+    if prograde:
+        # Prograde: 0 < dnu < 180 if cross[2] > 0
+        if cross[2] >= 0:
+            dnu = np.arccos(cos_dnu)
+        else:
+            dnu = 2 * np.pi - np.arccos(cos_dnu)
+    else:
+        # Retrograde
+        if cross[2] < 0:
+            dnu = np.arccos(cos_dnu)
+        else:
+            dnu = 2 * np.pi - np.arccos(cos_dnu)
+    
+    # Compute A parameter (semi-latus rectum parameter)
+    A = np.sin(dnu) * np.sqrt(r1 * r2 / (1 - cos_dnu + 1e-12))
+    
+    if abs(A) < 1e-10:
+        return None  # Degenerate case
+    
+    # Initial guess for chi - use parabolic orbit approximation
+    # For parabolic: chi ~ sqrt(2*mu) * dt / A
+    chi = 0.0
+    
+    # Newton-Raphson iteration on universal variable
+    for iteration in range(max_iter):
+        chi2 = chi * chi
+        chi3 = chi2 * chi
+        
+        # Compute psi = chi^2 / a
+        # For initial iteration, estimate using psi ~ 0
+        psi = chi2 / (r1 + r2 + A + 1e-12)
+        
+        # Stumpff functions C(psi) and S(psi)
+        if abs(psi) > 1e-6:
+            sqrt_psi = np.sqrt(abs(psi))
+            if psi > 0:  # Elliptical
+                c2 = (1 - np.cos(sqrt_psi)) / psi
+                c3 = (sqrt_psi - np.sin(sqrt_psi)) / (psi * sqrt_psi)
+            else:  # Hyperbolic
+                c2 = (1 - np.cosh(sqrt_psi)) / psi
+                c3 = (np.sinh(sqrt_psi) - sqrt_psi) / ((-psi) * sqrt_psi)
+        else:  # Near-parabolic
+            c2 = 0.5 - psi/24.0 + psi*psi/720.0
+            c3 = 1.0/6.0 - psi/120.0 + psi*psi/5040.0
+        
+        # Compute y from universal variables formulation
+        y = r1 + r2 + A * (psi * c3 - 1) / np.sqrt(c2 + 1e-12)
+        
+        if y < 0:
+            # Adjust chi to make y positive - reduce magnitude
+            chi = chi * 0.5
+            continue
+            
+        sqrt_y = np.sqrt(y)
+        
+        # Compute time from chi
+        t_chi = (chi3 * c3 + A * sqrt_y) / np.sqrt(mu)
+        
+        # Check convergence
+        dt_error = t_chi - dt
+        
+        if abs(dt_error) < tol * dt:
+            # Converged - compute velocity using Lagrange coefficients
+            f = 1 - y / r1
+            g_dot = 1 - y / r2
+            g = A * sqrt_y / np.sqrt(mu)
+            
+            if abs(g) < 1e-12:
+                return None  # Singular
+            
+            v1_vec = (r2_vec - f * r1_vec) / g
+            
+            # Sanity check on velocity magnitude
+            v1_mag = np.linalg.norm(v1_vec)
+            v_circ_1 = np.sqrt(mu / r1)
+            v_esc_1 = np.sqrt(2 * mu / r1)
+            
+            # Allow wider range for long time-of-flight transfers
+            if v1_mag < 0.05 * v_circ_1 or v1_mag > 5 * v_esc_1:
+                return None  # Unphysical velocity
+                
+            return v1_vec
+        
+        # Newton-Raphson update: dchi = -f/f'
+        # Derivative of time with respect to chi
+        if y > 1e-12:
+            sqrt_mu = np.sqrt(mu)
+            dt_dchi = (chi2 * c2 + A / sqrt_y * (1 - psi * c3) + A / sqrt_y) / sqrt_mu
+        else:
+            dt_dchi = chi2 * c2 / np.sqrt(mu)
+            
+        if abs(dt_dchi) < 1e-20:
+            # Derivative too small - try perturbation
+            if iteration < max_iter / 2:
+                chi = chi + np.sign(dt_error) * 0.5
+            else:
+                return None  # Cannot converge
+        else:
+            # Standard Newton-Raphson step
+            dchi = -dt_error / dt_dchi
+            
+            # Limit step size for stability
+            max_step = max(abs(chi) * 0.5, 10.0)
+            dchi = np.clip(dchi, -max_step, max_step)
+            
+            chi = chi + dchi
+    
+    # Failed to converge
+    return None
+
+
+# ============================================================================
 # SECTION 9: TRIPLE PROCESSING
 # ============================================================================
 

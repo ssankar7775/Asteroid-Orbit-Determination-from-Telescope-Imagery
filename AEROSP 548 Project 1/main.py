@@ -154,65 +154,175 @@ if __name__ == "__main__":
         # Get inertial positions and initial orbit from Gauss
         final_orbit, inertial_positions = initial_orbit_determination.run_initial_orbit_determination(asteroid_positions)
         
+        # Initialize initial_orbit variable
+        initial_orbit = None
+        
         # Use the Gauss-determined orbit as initial guess for precision determination
         if final_orbit:
             initial_orbit = final_orbit
         else:
-            # Ceres Cold Start: Range search for best initial distance
+            # ========================================================================
+            # FALLBACK: ASSUMED RANGE GRID SEARCH WITH LAMBERT SOLVER
+            # ========================================================================
+            # When Gauss method fails on short-arc data, use double-r grid search
+            # with Lambert solver to find physically consistent initial orbit
+            
+            print("\n" + "="*70)
+            print("GAUSS METHOD FAILED - INITIATING GRID SEARCH FALLBACK")
+            print("="*70)
+            print("Using Lambert solver with assumed range grid search...")
+            print("Method: Boundary Value Problem (Bate, Mueller, White)")
+            
             AU = 1.495978707e11
-            middle_obs = inertial_positions[2]  # Middle observation
-            a_ceres = 2.77  # AU
             mu_sun = 1.32712440018e20
             
-            # Earth's position (heliocentric)
-            r_earth_au = - initial_orbit_determination.get_earth_position(middle_obs['time']) / AU  # AU
+            # Step 1: Select observations to maximize time baseline
+            obs_1 = inertial_positions[0]   # First observation
+            obs_3 = inertial_positions[-1]  # Last observation
+            obs_2 = inertial_positions[len(inertial_positions)//2]  # Middle observation
             
-            # Fallback: Directly assign Ceres distance for short-arc stability
-            # Short-arc geometry is degenerate - initialize at correct depth
-            best_rho = 2.77  # AU - Ceres semi-major axis
-            print(f"Fallback initialization: Using rho = {best_rho:.2f} AU (Ceres distance)")
+            dt_total = (obs_3['time'] - obs_1['time']) * 86400  # Convert days to seconds
+            print(f"\nSelected observations:")
+            print(f"  First:  JD {obs_1['time']:.1f}")
+            print(f"  Middle: JD {obs_2['time']:.1f}")
+            print(f"  Last:   JD {obs_3['time']:.1f}")
+            print(f"  Time of flight: {dt_total/86400:.2f} days ({dt_total:.1f} seconds)")
             
-            # Compute initial orbit at Ceres distance
-            r_vec_au = r_earth_au + best_rho * middle_obs['direction']
-            r_vec = r_vec_au * AU  # meters
+            # Earth positions (heliocentric, in meters)
+            r_earth_1 = -initial_orbit_determination.get_earth_position(obs_1['time'])
+            r_earth_3 = -initial_orbit_determination.get_earth_position(obs_3['time'])
             
-            # Velocity for circular orbit: perpendicular to position in xy plane
-            v_mag = np.sqrt(mu_sun / (a_ceres * AU))
-            perp = np.array([-r_vec[1], r_vec[0], 0])
-            perp = perp / np.linalg.norm(perp)
-            v_vec = v_mag * perp  # Prograde
+            # Step 2: Create grid search over assumed ranges
+            rho_min = 2.0  # AU
+            rho_max = 3.5  # AU
+            rho_step = 0.05  # AU - finer grid for better accuracy
             
-            # Ensure prograde: check h_z
-            h = np.cross(r_vec, v_vec)
-            if h[2] < 0:
-                v_vec = -v_vec  # Flip to prograde
+            print(f"\nGrid search parameters:")
+            print(f"  Range: {rho_min} to {rho_max} AU")
+            print(f"  Step size: {rho_step} AU")
             
-            # Compute elements
-            best_initial_orbit = initial_orbit_determination.compute_orbital_elements(r_vec, v_vec, middle_obs['time'])
+            rho_values = np.arange(rho_min, rho_max + rho_step, rho_step)
             
-            # Compute initial RMS for reporting
-            total_residual = 0.0
-            valid_obs = 0
-            for obs in inertial_positions:
-                pred_ra, pred_dec = precision_orbit_determination.compute_predicted_ra_dec(best_initial_orbit, obs['observer_pos'], obs['time'])
-                if pred_ra is None or pred_dec is None:
-                    continue
-                res_ra = obs['ra_deg'] - pred_ra
-                res_dec = obs['dec_deg'] - pred_dec
-                if res_ra > 180: res_ra -= 360
-                elif res_ra < -180: res_ra += 360
-                total_residual += res_ra**2 + res_dec**2
-                valid_obs += 1
-            if valid_obs > 0:
-                best_rms = np.sqrt(total_residual / valid_obs)
-                print(f"Initial RMS at Ceres distance: {best_rms:.3f}°")
-            initial_orbit = best_initial_orbit
+            best_residual = float('inf')
+            best_rho_1 = None
+            best_rho_3 = None
+            best_orbit = None
+            best_v1 = None
+            
+            total_attempts = 0
+            valid_solutions = 0
+            
+            print(f"\nSearching {len(rho_values)}x{len(rho_values)} = {len(rho_values)**2} combinations...")
+            
+            # Step 3: Grid search loop
+            for rho_1_au in rho_values:
+                for rho_3_au in rho_values:
+                    total_attempts += 1
+                    
+                    # Convert to meters
+                    rho_1 = rho_1_au * AU
+                    rho_3 = rho_3_au * AU
+                    
+                    # Compute heliocentric position vectors
+                    r1_vec = r_earth_1 + rho_1 * obs_1['direction']
+                    r3_vec = r_earth_3 + rho_3 * obs_3['direction']
+                    
+                    # Step 4: Solve Lambert's problem
+                    v1_vec = initial_orbit_determination.lambert_solver(
+                        r1_vec, r3_vec, dt_total, mu=mu_sun, prograde=True
+                    )
+                    
+                    if v1_vec is None:
+                        continue
+                    
+                    # Compute orbital elements from r1, v1
+                    try:
+                        test_orbit = initial_orbit_determination.compute_orbital_elements(
+                            r1_vec, v1_vec, obs_1['time']
+                        )
+                    except:
+                        continue
+                    
+                    # Check physical validity
+                    if test_orbit['eccentricity'] < 0 or test_orbit['eccentricity'] >= 1:
+                        continue
+                    
+                    if test_orbit['semi_major_axis'] < 1.5*AU or test_orbit['semi_major_axis'] > 4*AU:
+                        continue
+                    
+                    valid_solutions += 1
+                    
+                    # Step 5: Propagate to middle observation and compute residual
+                    r2_pred, v2_pred = initial_orbit_determination.propagate_orbit(
+                        test_orbit, obs_2['time']
+                    )
+                    
+                    if r2_pred is None:
+                        continue
+                    
+                    # Compute topocentric position from obs_2
+                    rho_2_vec = r2_pred - obs_2['observer_pos']
+                    rho_2_mag = np.linalg.norm(rho_2_vec)
+                    rho_2_unit = rho_2_vec / rho_2_mag
+                    
+                    # Convert to RA/Dec
+                    x, y, z = rho_2_unit
+                    dec_pred = np.arcsin(z)
+                    ra_pred = np.arctan2(y, x)
+                    
+                    if ra_pred < 0:
+                        ra_pred += 2 * np.pi
+                    
+                    ra_pred_deg = np.degrees(ra_pred)
+                    dec_pred_deg = np.degrees(dec_pred)
+                    
+                    # Compute angular residual
+                    ra_obs = obs_2['ra_deg']
+                    dec_obs = obs_2['dec_deg']
+                    
+                    dra = ra_pred_deg - ra_obs
+                    if dra > 180:
+                        dra -= 360
+                    elif dra < -180:
+                        dra += 360
+                    
+                    ddec = dec_pred_deg - dec_obs
+                    
+                    residual = np.sqrt(dra**2 + ddec**2)
+                    
+                    # Step 6: Track best solution
+                    if residual < best_residual:
+                        best_residual = residual
+                        best_rho_1 = rho_1_au
+                        best_rho_3 = rho_3_au
+                        best_orbit = test_orbit
+                        best_v1 = v1_vec
+            
+            print(f"\nGrid search complete:")
+            print(f"  Total attempts: {total_attempts}")
+            print(f"  Valid Lambert solutions: {valid_solutions}")
+            
+            if best_orbit is None:
+                print("  ERROR: No valid orbit found in grid search!")
+                print("  Cannot proceed with orbit determination.")
+                print("\nSkipping Problems 3-4 due to grid search failure.")
+            else:
+                print(f"\nBest solution:")
+                print(f"  rho_1 = {best_rho_1:.2f} AU")
+                print(f"  rho_3 = {best_rho_3:.2f} AU")
+                print(f"  Middle observation residual: {best_residual:.3f}°")
+                print(f"  Semi-major axis: {best_orbit['semi_major_axis']/AU:.3f} AU")
+                print(f"  Eccentricity: {best_orbit['eccentricity']:.6f}")
+                print(f"  Inclination: {best_orbit['inclination']:.2f}°")
+                
+                initial_orbit = best_orbit
         
-        # Run Problem 3: Precision Orbit Determination
-        calc_a, calc_e, calc_i = precision_orbit_determination.run_precision_orbit_determination(initial_orbit, inertial_positions)
-        
-        # Run Problem 4: Identify Asteroid
-        identify_asteroid.run_identify_asteroid(calc_a, calc_e, calc_i)
+        # Run Problem 3: Precision Orbit Determination (only if we have a valid initial orbit)
+        if initial_orbit is not None:
+            calc_a, calc_e, calc_i = precision_orbit_determination.run_precision_orbit_determination(initial_orbit, inertial_positions)
+            
+            # Run Problem 4: Identify Asteroid
+            identify_asteroid.run_identify_asteroid(calc_a, calc_e, calc_i)
         
     else:
         print("\n" + "="*60)

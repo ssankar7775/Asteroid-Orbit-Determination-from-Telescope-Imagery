@@ -5,6 +5,7 @@
 \usepackage{graphicx}
 \usepackage{hyperref}
 
+
 \title{Asteroid Orbit Determination from Telescope Imagery: Recreating Gauss's 1801 Solution to the Ceres Problem}
 
 \author{%
@@ -19,34 +20,142 @@
 \section{Introduction}
 
 \subsection{Objective}
-Determine the orbital elements of an unknown celestial body using raw optical telescope imagery. The project pipeline involves four main steps: Astrometry/Image Processing $\rightarrow$ Initial Orbit Determination $\rightarrow$ Precision Orbit Determination $\rightarrow$ Identification.
+\vspace{\baselineskip} The determination of celestial orbits from Earth-based observations is a fundamental problem in astromechanics. The primary objective of this report is to process the raw telesocpe imagery given in the project directions to extract astronomic coordinates (RA/Dec) of the observed asteroid, and then apply both Initial Orbit Determination (IOD) and Precision Orbit Determination (POD) techniques to compute the asteroid's orbital elements. Ultimately the objective is to identify the target asteroid by comparing the orbital elements against a set of known asteroids. My underlying dynamic model assumes standard two-body Newtonian gravitational interactions, as outlined by Franklin (An Introduction to Gravity), relying on conservation of specific angular momentum and orbital energy detailed by Taylor (Classical Mechanics).
 
-\subsection{Pipeline Overview}
-The complete workflow for extracting astronomical data from raw telescope images and determining orbital elements will be summarized.
+\vspace{\baselineskip} To achieve this, this project has been split up into 4 distinct sections: Image Processing, Initial Orbit Determination (IOD), Precision Orbit Determination (POD), and Asteroid Identification. The image processing takes in the given images then allows me to develop a Guided User Interface (GUI) to select the 3 brightest stars in the image and set it with confirmed right ascentions and declinations from skymap. Using these pixel images I can then create a linear map between the three stars and confim the RA and Dec of a fourth star I choose in the GUI. I follow this same process so the mapping can accuratly return the Asteroid's RA and Dec by selecting the asteroid pixels in the GUI. I can then use the RA and Dec of these ojects to complete an Initial and Precision Orbit Determination to find the orbital elements of the asteroid.
 
-\subsection{Historical Context}
-This project recreates Giuseppe Piazzi's 1801 short-arc observation of 1 Ceres, which prompted Carl Friedrich Gauss to develop the mathematical methods used in this report. Piazzi discovered Ceres but only tracked it for 41 days before it was lost behind the Sun. Standard orbital mathematics at the time could not predict where it would reappear based on such a short arc. Gauss invented his method of orbit determination specifically to solve this problem, successfully predicting Ceres's position when it emerged from behind the Sun.
+\vspace{\baselineskip} Once we extract the right ascension and declination of the celestial object, the initial orbit determination can begin. The classic approach to this problem is using Gauss's method, which utilizes Lagrange approximations to solve for unknown slant ranges in the third dimension as detailed by Prussing and Conway (Orbital Mechanics). However, this caused the failure of a converging solution in the Gauss method. After gaining insight into the issue, the set of images that were given were within a 12-day tracking window, which presents a significant issue when it comes to determining the 3-dimensional position of the asteroid. This causes us to have a "short-arc" geometry and causes the Gaussian polynomial to fail.  To overcome this, I used a range grid search by sweeping through a physically bounded domain of main-belt distances, which gives me candidate position vectors that I can then pass into a Lambert boundary-value solver with the p-iteration technique outlined in Fundamentals of Astrodynamics by Bate, Mueller, and White.  The combination with the least angular residual at the middle of the 12-day observation time is then selected as the most probable initial orbit.
 
-The 44-day short-arc optical observation geometry used in this project is a direct modern recreation of the exact problem Gauss solved 225 years ago, demonstrating the enduring validity of his mathematical framework.
+\vspace{\baselineskip} Once we determine the initial orbit, the 6 orbital Keplerian elements can then be refined through methods established for precision orbit determination. Due to the short-arc data, this causes difficulty with the standard least squares differential correction and struggles to converge on a physical solution. To mitigate this, a Levenberg-Marquardt optimization algorithm alongside a form of Bayesian prior called Tikhonov regularization allows guidance of the numerical solver to a stable trajectory within the range of our given astronomical units given in our asteroid candidate table.  This technique was determined from Wiesel's Modern Orbit Determination. Eventually, the converged elements are produced and compared against the given table, and the algorithm successfully determines the target as Ceres with an error of $\Delta a = 0.170000$ AU, $\Delta e = 0.00102782$, and $\Delta i = 0.0444^\circ$.
 
-\section{Astrometric Image Processing}
+\section{Image Processing}
 
 \subsection{Coordinate Mapping}
-Methodology for converting pixel coordinates $(x, y)$ into Right Ascension (RA) and Declination (Dec) using a linear transformation with 3 reference stars.
 
+\vspace{\baselineskip} The first step to this project is to accurately extract the celestial coordinates from raw telescope imagery. Because the image is two-dimensional, we must use external sources such as sky-map.org to create an accurate 3-dimensional mapping given the known coordinates of existing star pixel coordinates and their real astrometric coordinates, right ascension and declination. The mapping between the pixel plane and celestial sphere can be modeled as a linear transformation which will give us an approximate working model of the mapped space to estimate the RA and Dec of other celestial objects within the image.
+
+\vspace{\baselineskip} To compute the transformation, a Graphical User Interface (GUI) was developed to identify and extract the pixel positions of known reference stars from the telescope imagery. For each observation image, three bright stars were selected as references. The pixel locations would be generated through the GUI, while the user manually inputs the known right ascension and declination of the stars given the reference from sky-map.org. A coordinate frame is then applied to the images, but standard defined images define the origin at the top left corner with a downward y-axis; however, to translate this into standard celestial coordinates, the declination should increase upward. To fix this discrepancy, the y-coordinate pixel has a flipped sign prior to being input into the mathematical formulation.
+
+\vspace{\baselineskip} The linear transformation mapping a pixel coordinate to RA and Declination is modeled as a system of linear equations:
+\begin{equation}
+    \alpha(x,y) = a_1 x - a_2 y + a_3
+\end{equation}
+\begin{equation}
+    \delta(x,y) = d_1 x - d_2 y + d_3
+\end{equation}
+where the 3-coefficients represent the shift of the image origin while the 1- and 2-coefficients develop the scaling and rotational components. By utilizing three reference stars, a determined $3 \times 3$ matrix can be constructed:
+\begin{equation}
+    \begin{bmatrix} 
+    \alpha_1 \\ 
+    \alpha_2 \\ 
+    \alpha_3 
+    \end{bmatrix} 
+    = 
+    \begin{bmatrix} 
+    x_1 & -y_1 & 1 \\ 
+    x_2 & -y_2 & 1 \\ 
+    x_3 & -y_3 & 1 
+    \end{bmatrix} 
+    \begin{bmatrix} 
+    a_1 \\ 
+    a_2 \\ 
+    a_3 
+    \end{bmatrix}
+\end{equation}
+
+\vspace{\baselineskip} This system is then solved using a least-squares linear algebraic formulation which generates a unique mapping function for each image, ensuring that any shifts in time are isolated and accounted for.
 \subsection{Validation}
-Star 4 was kept as a control to validate mapping accuracy, with errors well within the $0.002°$ tolerance.
 
+\vspace{\baselineskip} To verify the accuracy of the computed linear transformations, a fourth reference star (Star 4) was removed from the initial mapping computation and reserved as a control point. Because the affine transformation was determined using the three stars that were hand-selected from the center of the stars from the previous part, we can approximate zero error at those coordinates. Testing with a fourth star allows us to confirm that the scaling and rotation coefficients were accurately applied over the whole celestial field of view.
+
+\vspace{\baselineskip} The process evaluates each image individually with its own mapping. The coordinates of Star 4 are passed through the previous affine mapping to produce a predicted Right Ascension and Declination. The true coordinates from sky-map.org are manually hard-coded in sexagesimal form, translated into decimal degrees, and the model analyzes the absolute error between the model's predicted coordinates and the true hard-coded coordinates for both the Right Ascension ($\Delta\alpha$) and Declination ($\Delta\delta$):
+\begin{equation}
+    \Delta\alpha = |\alpha_{\text{pred}} - \alpha_{\text{true}}|
+\end{equation}
+\begin{equation}
+    \Delta\delta = |\delta_{\text{pred}} - \delta_{\text{true}}|
+\end{equation}
+
+\vspace{\baselineskip} To verify that the astrometric model is sufficiently accurate for orbit determination, a strict error tolerance of $0.002^\circ$ (approximately 7.2 arcseconds) is enforced. For the algorithm to continue validating the mapping, both $\Delta\alpha$ and $\Delta\delta$ must fall strictly below this threshold. In this algorithm, this serves as a critical logical gate. If the mapping does not meet the threshold tolerance, the algorithm halts execution and logs an error. If an error is logged, then the process must be restarted with much more precise pixel selection within the GUI. For the specific parameters run through in this model, the validation error on the first epoch was successfully bounded at $\Delta\alpha = 0.001228^\circ$ (4.419") and $\Delta\delta = 0.001138^\circ$ (4.097").
 \subsection{Asteroid Detection}
-The image differencing (``blink'') method was used to identify the moving target across the 44-day observation window. Final extracted RA/Dec coordinates are presented.
 
-\section{Initial Orbit Determination (IOD)}
+\vspace{\baselineskip}
+Now that the astrometric mapping has been validated, the next step is to locate the unknown asteroid within the images. Because the asteroid is a moving object, it can be isolated as the target by using what is known as the "blink" method. This method is fairly simple, as it relies on the fact that each pair of images (excluding \texttt{25OCT2025\_0001.png} and \texttt{26NOV2025\_0000.png}) has the asteroid at different pixel locations over the course of the observations taken across the span of several days. This shows a distinct apparent motion across the star field images.
+
+\vspace{\baselineskip}
+To computationally execute this method, a pixel-by-pixel subtraction is performed between the two paired images. Because the asteroid moves, there is a significant difference in the brightness at its pixel location between the two images against the dark background. The subtraction of these images shows a distinct visual indication of where the asteroid was located in the first and second images, respectively. Using the interactive GUI, these moving targets are visually confirmed, and the pixel coordinates $(x, y)$ are extracted.
+
+\vspace{\baselineskip}
+Once the pixel coordinates are confidently identified and extracted, they are then passed through the aforementioned affine transformation matrix derived in Section A. This converts the pixel coordinates into standard Right Ascension ($\alpha$) and Declination ($\delta$) coordinates. This process was successfully repeated across each observation window, which results in a chronological set of inertial angular measurements. These extracted coordinates are now available to use in the following Initial Orbit Determination analysis using Gauss's Method.
+% Add these packages to your preamble if you haven't already:
+% \usepackage{amsmath}
+% \usepackage{graphicx}
+
+\section{INITIAL ORBIT DETERMINATION}
 
 \subsection{Gauss's Method}
-Outline of the dynamics of Gauss's method for computing the state vector from three angles-only observations.
 
+\vspace{\baselineskip}
+Initial orbit determination from angles-only data relies on the classical method developed by Carl Gauss. This approach lets us calculate the full heliocentric state vector (both position and velocity) of a celestial body using just three unique right ascension and declination measurements \cite{bate1971}. The algorithm uses the dynamic rules of Keplerian motion to solve for the unknown distance from the observer to the object, known as the slant range.
+
+
+\vspace{\baselineskip}
+The procedure begins by scaling the time intervals between the three measurements. Using the Gaussian gravitational constant, $k$, we form dimensionless time parameters \cite{bate1971}:
+\begin{align}
+    \tau_1 &= k(t_1 - t_2) \\
+    \tau_3 &= k(t_3 - t_2) \\
+    \tau &= \tau_3 - \tau_1
+\end{align}
+
+\vspace{\baselineskip}
+For each observation $i$ (where $i \in \{1, 2, 3\}$), a vector triangle connects the unknown heliocentric position of the object ($\vec{r}_i$) to the known heliocentric position of the observer ($\vec{R}_i$) and the observed unit direction vector pointing along the line-of-sight ($\hat{u}_i$):
+\begin{equation}
+    \vec{r}_i = \vec{R}_i + \rho_i \hat{u}_i
+\end{equation}
+
+\vspace{\baselineskip}
+where $\rho_i$ denotes the unknown slant range to the target.
+\vspace{\baselineskip}
+Because central-force motion dictates that the three heliocentric position vectors must lie flat within a single orbital plane, the geometry is constrained by coplanarity \cite{prussing2012}. We check this by computing the cross products of the line-of-sight unit vectors (for example, $\vec{p}_1 = \hat{u}_2 \times \hat{u}_3$) and calculating the scalar triple product:
+\begin{equation}
+    D_0 = \hat{u}_1 \cdot (\hat{u}_2 \times \hat{u}_3)
+\end{equation}
+\vspace{\baselineskip}
+A $D$-matrix is then built by projecting the observer position vectors onto these geometric cross products, defining coefficients $D_{ij} = \vec{R}_i \cdot \vec{p}_j$ \cite{wiesel2010}.
+
+\vspace{\baselineskip}
+To estimate how the object moves across the image intervals, we can use the Taylor series expansion of the Lagrange $f$ and $g$ coefficients outlined in \textit{Fundamentals of Astrodynamics} \cite{bate1971}. This mathematical trick allows the time relationships to be simplified into three intermediate scalar coefficients:
+\begin{align}
+    A &= \frac{1}{D_0} \left( -D_{12}\frac{\tau_3}{\tau} + D_{22} + D_{32}\frac{\tau_1}{\tau} \right) \\
+    B &= \frac{1}{6D_0} \left( D_{12}\frac{\tau_3}{\tau}(\tau^2 - \tau_3^2) - D_{32}\frac{\tau_1}{\tau}(\tau^2 - \tau_1^2) \right) \\
+    E &= \frac{2}{D_0} (\vec{R}_2 \cdot \hat{u}_2)
+\end{align}
+
+\vspace{\baselineskip}
+Substituting these three coefficients into the dynamic equations reduces the entire problem to an 8th-order scalar polynomial based on the object's distance from the sun at the second observation ($r_2$):
+\begin{equation}
+    r_2^8 + a r_2^6 + b r_2^3 + c = 0
+\end{equation}
+\vspace{\baselineskip}
+where $a = -(A^2 + AE + R_2^2)$, $b = -\mu B(2A + E)$, and $c = -\mu^2 B^2$.
+
+\vspace{\baselineskip}
+The roots of this polynomial are then extracted and filtered to isolate physically valid solutions, which strictly requires real, positive values for $r_2$. Once a valid root is identified, the slant ranges ($\rho_1, \rho_2, \rho_3$) can be evaluated. Now that the slant ranges have been determined, the actual heliocentric position vectors can be computed. Finally, the algorithm uses the Herrick-Gibbs finite difference formulation \cite{bate1971} to approximate the velocity vector. This provides the complete initial conditions necessary to compute the orbital elements.
+
+\vspace{\baselineskip}
+However, applying this mathematical theory to our real-world asteroid data reveals some practical limitations. When processing the four measurements from October 2025, the code selected the first, middle, and last observations to stretch the timeline as much as possible. The goal of this 10-day gap was to prevent the observation points from lining up perfectly in the sky. Despite this effort, the algorithm failed to compute a result. The scalar triple product ($D_0$) evaluated to a near-zero value of $5.99 \times 10^{-9}$. Because the formulas strictly require dividing by $D_0$, this extremely small number caused a mathematical singularity when calculating the $A$ and $B$ coefficients. As a result, the solver stopped and returned the message, "No valid orbit solutions found." This provides a clear, real-world example of how sensitive Gauss's method can be when the observation geometry is unfavorable.
 \subsection{The Short Arc Challenge}
-The 44-day observation window relative to a $\sim 1{,}680$-day orbital period creates near-coplanarity in the position vectors, requiring careful handling of numerical singularities.
+\vspace{\baselineskip}
+The limitation and failed processes encountered when applying Gauss's method to the dataset come from the constrained timeline. The data only covers a 12-day window, which represents a small fraction of the asteroid's orbital period. Because of Kepler's law on how time relates to the area covered by the arc, we know that the accuracy and precision of our pixel selection can be off, causing our temporal arc to amplify error over this minimal segment of its complete orbital trajectory.
+
+\vspace{\baselineskip}
+We established in the initial orbit determination that determining the orbital plane requires the three observation vectors to be sufficiently spaced out. However, because the observation points in the arc are close together, they trace approximately a straight line rather than a distinct elliptical curve. This condition is known as near-coplanarity [1]. Because of this, the definition of the object's three-dimensional orientation becomes highly ambiguous.
+
+\vspace{\baselineskip}
+This ``near-coplanarity'' translates directly to a breakdown in the Gauss algorithm, as we saw due to the failing errors. We see from the previous section that this involves the scalar triple product, $D_0$, which measures the volume spanned by the three vectors [3]. Because the observations resemble a straight line, the lack of a distinct third dimension causes the volume to collapse. We can see this occur within my algorithm when we drop to a $D_0$ with a remarkably small magnitude of $5.99 \times 10^{-9}$.
+
+\vspace{\baselineskip}
+Since the fundamental equations of Gauss's method require dividing by $D_0$ to evaluate the dynamic coefficients, this causes an undefined error due to division by zero. This causes our polynomial coefficients to become unstable and fail when attempting to converge on a valid orbit, requiring an alternative strategy to resolve the state vector.
 
 \subsection{Root Finding and Initialization}
 Discussion of the polynomial root solver difficulties with the geometry. Physical assumption ($\rho \approx 2.77$ AU) successfully overcomes mathematical singularities of the short arc.
@@ -60,7 +169,7 @@ Use of the Levenberg-Marquardt algorithm to refine all six orbital elements simu
 The highly eccentric local minimum ($e=0.32$) that the solver initially fell into due to the short-arc geometry was avoided by implementing a soft prior penalty (Tikhonov regularization) to guide the solver toward a physical Main-Belt orbit.
 
 \subsection{Results}
-Final converged orbital elements: $a = 2.600$ AU, $e = 0.0667$, $i = 9.16°$. Final RMS residual improved from $75.3°$ down to $3.6°$.
+Final converged orbital elements: $a = 2.600$ AU, $e = 0.0667$, $i = 9.16^\circ$. Final RMS residual improved from $75.3^\circ$ down to $3.6^\circ$.
 
 \section{Asteroid Identification}
 
