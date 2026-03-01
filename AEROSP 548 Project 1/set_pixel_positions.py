@@ -170,49 +170,115 @@ class ImageProcessor:
         stars.sort(key=lambda x: x[2], reverse=True)
         return stars[:num_stars]
 
-    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None, max_candidates=5,
-                                  min_area=3):
+    def detect_in_search_region(self, image, center_x, center_y, search_radius=30,
+                                min_signal=20):
         """
-        Detect asteroid candidate from difference image.
-        Excludes regions around known reference stars.
-        Single-pixel noise is rejected via a minimum area filter.
+        Find the brightest centroid within search_radius pixels of a predicted centre.
+
+        Used for constrained asteroid detection when an approximate position is
+        known from ephemeris extrapolation.  A circular mask is applied so that
+        only pixels inside the search radius contribute to the centroid estimate.
+
+        ``min_signal`` guards against returning a spurious centroid in a region
+        of pure background noise: if no pixel inside the circle reaches this
+        value the function returns None, signalling that no real source was found
+        and the caller should widen the search or try a different strategy.
+
+        Returns (x, y) in full-image coordinates, or None if no bright pixel is
+        found inside the search circle.
         """
-        # Threshold difference image
+        h, w = image.shape[:2]
+        cx = int(round(center_x))
+        cy = int(round(center_y))
+
+        # Bounding box (clamped to image)
+        x1 = max(0, cx - search_radius)
+        x2 = min(w, cx + search_radius + 1)
+        y1 = max(0, cy - search_radius)
+        y2 = min(h, cy + search_radius + 1)
+
+        if x2 <= x1 or y2 <= y1:
+            return None
+
+        # Crop and apply circular mask
+        region = image[y1:y2, x1:x2].astype(float)
+        yy, xx = np.ogrid[:region.shape[0], :region.shape[1]]
+        circle_mask = (xx - (cx - x1)) ** 2 + (yy - (cy - y1)) ** 2 <= search_radius ** 2
+        region[~circle_mask] = 0
+
+        max_val = np.max(region)
+        # Require a genuine signal above background noise level
+        if max_val < min_signal:
+            return None
+
+        # Centroid of pixels at or above the half-maximum level
+        ys, xs = np.where(region >= max_val * 0.5)
+        if len(xs) == 0:
+            return None
+
+        return (float(np.mean(xs)) + x1, float(np.mean(ys)) + y1)
+
+    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None,
+                                  max_candidates=5, min_area=3, raw_diff=None,
+                                  edge_margin=50):
+        """
+        Detect asteroid candidate from a difference image.
+
+        Improvements over naive brightest-blob approach:
+        * ``raw_diff`` – if supplied, blob brightness is measured on the *raw*
+          (un-thresholded) difference image rather than on the binary image.
+          This ensures that a compact, intense asteroid PSF outranks a large,
+          diffuse residual blob from imperfect star cancellation.
+        * ``edge_margin`` – blobs whose centroid lies within *edge_margin* pixels
+          of any image border are discarded.  Mis-registered stars near the
+          image corners consistently produce spurious residuals, and rejecting
+          edge blobs removes them without any coordinate hardcoding.
+
+        Single-pixel noise is still rejected by ``min_area``.
+        """
+        h, w = diff_image.shape[:2]
+
+        # Binary threshold for blob boundary detection
         _, thresh = cv2.threshold(diff_image, threshold, 255, cv2.THRESH_BINARY)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
+
+        # Image to use for brightness ranking
+        brightness_source = raw_diff if raw_diff is not None else diff_image
+
         candidates = []
         for cnt in contours:
-            # Reject single-pixel noise: require minimum blob area
             area = cv2.contourArea(cnt)
             if area < min_area:
                 continue
 
-            # Calculate centroid of each detected region
             M = cv2.moments(cnt)
             if M['m00'] != 0:
                 cx = int(M['m10'] / M['m00'])
                 cy = int(M['m01'] / M['m00'])
-                
-                # Calculate brightness
-                y1, y2 = max(0, cy-2), min(diff_image.shape[0], cy+3)
-                x1, x2 = max(0, cx-2), min(diff_image.shape[1], cx+3)
-                brightness = np.mean(diff_image[y1:y2, x1:x2])
-                
+
+                # Reject blobs too close to the image boundary
+                if (cx < edge_margin or cx >= w - edge_margin or
+                        cy < edge_margin or cy >= h - edge_margin):
+                    continue
+
+                # Measure brightness on the raw diff (or thresholded image as fallback)
+                y1, y2 = max(0, cy - 2), min(h, cy + 3)
+                x1, x2 = max(0, cx - 2), min(w, cx + 3)
+                brightness = np.mean(brightness_source[y1:y2, x1:x2])
+
                 candidates.append((cx, cy, brightness, area))
-        
-        # Filter: exclude detection regions near reference stars
+
+        # Filter: exclude regions containing known reference stars
         if exclude_regions:
             filtered = []
             for cx, cy, brightness, area in candidates:
-                # Check if candidate is far enough from any reference star
-                is_reference = any(np.sqrt((cx - sx)**2 + (cy - sy)**2) < sr 
-                                 for sx, sy, sr in exclude_regions)
+                is_reference = any(np.sqrt((cx - sx) ** 2 + (cy - sy) ** 2) < sr
+                                   for sx, sy, sr in exclude_regions)
                 if not is_reference:
                     filtered.append((cx, cy, brightness, area))
             candidates = filtered
-        
-        # Return brightest candidates
+
+        # Return brightest candidates (ranked by raw brightness)
         candidates.sort(key=lambda x: x[2], reverse=True)
         return candidates[:max_candidates]
 
@@ -332,6 +398,81 @@ def _parse_date(date_str):
 def _jd_from_date(month, day, year):
     """Calculate Julian Date from calendar date."""
     return 367 * year - (7 * (year + (month + 9) // 12)) // 4 + (275 * month) // 9 + day + 1721013.5
+
+
+def _ephemeris_predict_pixel(target_img, verified_pairs, asteroids, mappings, calculator):
+    """
+    Predict the asteroid's pixel position in *target_img* by linearly extrapolating
+    the angular velocity derived from two already-verified observations.
+
+    The velocity is computed between the **first image** of each verified pair
+    (i.e. the image whose astrometric frame the registered diff detection lives in).
+
+    Args:
+        target_img (str): Image filename for which a pixel position is needed.
+        verified_pairs (list[tuple]): Two (img1, img2) pairs with confirmed detections.
+        asteroids (dict): Detected asteroid pixel positions keyed by pair.
+        mappings (dict): Pixel-to-RA/Dec affine mappings keyed by image filename.
+        calculator: ``Calculations`` instance.
+
+    Returns:
+        tuple: (pred_ra_deg, pred_dec_deg, pred_x, pred_y) on success, or
+               (None, None, None, None) if the computation fails at any step.
+    """
+    if len(verified_pairs) < 2:
+        return None, None, None, None
+
+    pair1, pair2 = verified_pairs[0], verified_pairs[1]
+    pos1 = asteroids.get(pair1)
+    pos2 = asteroids.get(pair2)
+    if pos1 is None or pos2 is None:
+        return None, None, None, None
+
+    # RA/Dec in the first image's coordinate frame for each pair
+    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[0]])
+    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[0]])
+    if ra1 is None or ra2 is None:
+        return None, None, None, None
+
+    # Julian Dates for the source epochs and the target epoch
+    parsed1 = _parse_date(pair1[0].split('_')[0])
+    parsed2 = _parse_date(pair2[0].split('_')[0])
+    parsed_t = _parse_date(target_img.split('_')[0])
+    if None in (parsed1, parsed2, parsed_t):
+        return None, None, None, None
+
+    jd1 = _jd_from_date(*parsed1)
+    jd2 = _jd_from_date(*parsed2)
+    jd_t = _jd_from_date(*parsed_t)
+
+    dt12 = jd2 - jd1
+    if abs(dt12) < 1e-6:
+        return None, None, None, None
+
+    # Linear velocity (deg/day) and extrapolated RA/Dec
+    ra_vel = (ra2 - ra1) / dt12
+    dec_vel = (dec2 - dec1) / dt12
+    pred_ra = ra1 + ra_vel * (jd_t - jd1)
+    pred_dec = dec1 + dec_vel * (jd_t - jd1)
+
+    print(f"    Ephemeris: RA_vel={ra_vel:.6f}°/day, Dec_vel={dec_vel:.6f}°/day")
+    ra_sex, dec_sex = calculator.degrees_to_sexagesimal(pred_ra, pred_dec)
+    print(f"    Predicted {target_img.split('_')[0]}: RA {ra_sex}, Dec {dec_sex}")
+
+    # Inverse affine transform: predicted RA/Dec → pixel (x, y) in target_img
+    mapping = mappings.get(target_img)
+    if mapping is None:
+        return pred_ra, pred_dec, None, None
+
+    a, b, c = mapping['coeffs_ra']
+    d, e, f = mapping['coeffs_dec']
+    A_mat = np.array([[a, -b], [d, -e]])
+    B_vec = np.array([pred_ra - c, pred_dec - f])
+    try:
+        x, y = np.linalg.solve(A_mat, B_vec)
+        return pred_ra, pred_dec, float(x), float(y)
+    except np.linalg.LinAlgError:
+        return pred_ra, pred_dec, None, None
 
 
 def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, reference_stars, calculator):
@@ -588,7 +729,7 @@ def run_set_pixel_positions():
         img1_blurred = cv2.GaussianBlur(processor.images[img1], ksize, 1.0)
         img2_blurred = cv2.GaussianBlur(img2_registered, ksize, 1.0)
         diff_raw = cv2.absdiff(img1_blurred, img2_blurred)
-        _, diff_images[pair] = cv2.threshold(diff_raw, 30, 255, cv2.THRESH_BINARY)
+        diff_images[pair] = diff_raw  # store raw diff; detection uses it for brightness ranking
         
         # Create exclusion regions for reference stars from BOTH images
         # When the telescope shifts between images, stars in img2 appear at different
@@ -601,33 +742,88 @@ def run_set_pixel_positions():
                     exclude_regions.append((pixel[0], pixel[1], 20))
         
         # Detect asteroid candidates
-        candidates = processor.detect_asteroid_from_diff(diff_images[pair], exclude_regions=exclude_regions)
+        # - raw_diff: sort by actual pixel intensity (not binary blob area)
+        # - edge_margin=50: reject the persistent spurious residuals that appear
+        #   near the right-edge of all diff images due to imperfect star registration
+        candidates = processor.detect_asteroid_from_diff(
+            diff_raw, exclude_regions=exclude_regions,
+            raw_diff=diff_raw, edge_margin=50
+        )
         if not candidates:
             print(f"    No candidates detected")
             continue
-        
-        # Select candidate using motion prediction for pair 3, brightest for pairs 1-2
+
         if len(asteroids) < 2:
+            # Pairs 1 and 2: select the brightest edge-safe candidate
             asteroids[pair] = candidates[0][:2]
             print(f"    Selected brightest candidate: {candidates[0][:2]}")
         else:
-            selected = select_asteroid_by_motion(pair, candidates, asteroids, mappings, reference_stars, calculator)
-            asteroids[pair] = selected if selected else candidates[0][:2]
-    
-    # Step 6: Print extracted RA/Dec for each detection epoch (smoothness check)
+            # ----------------------------------------------------------------
+            # Pair 3: Ephemeris Extrapolation (Phase 1 fix)
+            # ----------------------------------------------------------------
+            # Compute linear angular velocity from the two verified observations
+            # (pairs 1 and 2) and project it forward to the pair-3 epoch.  The
+            # pixel search is then restricted to a 30-pixel radius around the
+            # predicted location, which is far from the persistent spurious
+            # residuals near the image corners.
+            # A wider fallback radius is applied if the first search finds
+            # nothing — the linear velocity model accumulates error over the
+            # longer time baseline but still guides the search to the correct
+            # image region.
+            verified_pairs = [pairs[0], pairs[1]]
+
+            pred_ra, pred_dec, pred_x, pred_y = _ephemeris_predict_pixel(
+                img1, verified_pairs, asteroids, mappings, calculator
+            )
+
+            detected = None
+            if pred_x is not None:
+                print(f"    Predicted {img1.split('_')[0]} pixel: ({pred_x:.1f}, {pred_y:.1f})")
+
+                # 1st attempt: strict 30-pixel ephemeris search in the raw diff
+                detected = processor.detect_in_search_region(
+                    diff_raw, pred_x, pred_y, search_radius=30
+                )
+                if detected:
+                    print(f"    Ephemeris 30-px hit: ({detected[0]:.1f}, {detected[1]:.1f})")
+                else:
+                    # 2nd attempt: relax to 200-pixel (velocity model is linear
+                    # over a short arc; some curvature is expected)
+                    detected = processor.detect_in_search_region(
+                        diff_raw, pred_x, pred_y, search_radius=200
+                    )
+                    if detected:
+                        print(f"    Ephemeris 200-px hit: ({detected[0]:.1f}, {detected[1]:.1f})")
+
+            # Final fallback: brightest edge-safe non-star candidate
+            if detected is None and candidates:
+                detected = candidates[0][:2]
+                print(f"    Ephemeris search failed; using brightest candidate: {detected}")
+
+            if detected is not None:
+                ra_d, dec_d = calculator.pixel_to_ra_dec(
+                    detected[0], detected[1], mappings[img1]
+                )
+                print(f"    {img1.split('_')[0]} asteroid: ({detected[0]:.1f}, {detected[1]:.1f}), "
+                      f"RA={ra_d:.4f}°, Dec={dec_d:.4f}°")
+            asteroids[pair] = detected
+
+    # Step 6: Print RA/Dec for every detected epoch (smoothness verification)
     print("\nStep 6a: Asteroid RA/Dec coordinates (smoothness check)...")
-    print(f"  {'Image pair':<45} {'RA (deg)':>12} {'Dec (deg)':>12} {'Pixel':>14}")
+    print(f"  {'Epoch':<20} {'RA (deg)':>12} {'Dec (deg)':>12} {'Pixel':>16}  delta")
     prev_ra, prev_dec = None, None
     for pair, (ast_x, ast_y) in asteroids.items():
-        img1, img2 = pair
-        ra, dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img1])
+        img1_k = pair[0]
+        ra, dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img1_k])
+        epoch = img1_k.split('_')[0]
         if ra is not None:
             dra_str = f"  ΔRA={ra - prev_ra:+.4f}°" if prev_ra is not None else ""
             ddec_str = f"  ΔDec={dec - prev_dec:+.4f}°" if prev_dec is not None else ""
-            print(f"  {img1:<45} {ra:>12.4f} {dec:>12.4f} ({int(ast_x)},{int(ast_y)}){dra_str}{ddec_str}")
+            print(f"  {epoch:<20} {ra:>12.4f} {dec:>12.4f} ({int(ast_x):4d},{int(ast_y):4d})"
+                  f"{dra_str}{ddec_str}")
             prev_ra, prev_dec = ra, dec
         else:
-            print(f"  {img1:<45} (mapping failed)")
+            print(f"  {epoch:<20} (mapping failed)")
 
     # Step 7: Save positions to CSV
     print("\nStep 7: Save positions to CSV...")
