@@ -268,12 +268,14 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     poly_coeffs = np.array([1.0, 0.0, a_coef, 0.0, 0.0, b_coef, 0.0, 0.0, c_coef])
     roots = np.roots(poly_coeffs)
     
-    # Filter for real, positive roots in a physically plausible heliocentric range
+    # Filter for real, positive roots within the Main Belt heliocentric range.
+    # The problem specification calls for 2.0–3.5 AU; this rejects spurious roots
+    # at small distances (inner planets) and very large distances (outer solar system).
     real_roots = []
     for root in roots:
         if abs(root.imag) < 1e-5:
             r_val = root.real
-            if 0.5 < r_val < 10.0:   # Reject unphysical roots (e.g. 140 AU)
+            if 2.0 < r_val < 3.5:   # Main Belt bounds (2.0–3.5 AU)
                 real_roots.append(r_val)
     
     real_roots = sorted(set(np.round(real_roots, 8)))
@@ -300,12 +302,27 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
         r2_vec = R2_au + rho2 * u2
         r3_vec = R3_au + rho3 * u3
 
-        # Velocity at middle observation (Herrick-Gibbs formula)
-        dt_days_total = (t3 - t1)
+        # Velocity at middle observation via Herrick-Gibbs method.
+        # This finite-difference formula includes curvature corrections and is
+        # vastly superior to the simple (r3-r1)/dt for closely-spaced observations.
+        # Reference: Bate, Mueller, White, "Fundamentals of Astrodynamics" §5.8
+        r1_norm = np.linalg.norm(r1_vec)
         r2_norm = np.linalg.norm(r2_vec)
-        if abs(dt_days_total) < 1e-8 or r2_norm < 1e-8:
+        r3_norm = np.linalg.norm(r3_vec)
+        if r1_norm < 1e-8 or r2_norm < 1e-8 or r3_norm < 1e-8:
             continue
-        v2_vec = (r3_vec - r1_vec) / dt_days_total
+
+        dt12 = t2 - t1  # days
+        dt23 = t3 - t2  # days
+        dt13 = t3 - t1  # days
+        if abs(dt12) < 1e-8 or abs(dt23) < 1e-8 or abs(dt13) < 1e-8:
+            continue
+
+        # mu in AU^3/day^2 (Gaussian units)
+        mu_hg = k * k
+        v2_vec = ((-dt23 * (1.0/(dt12*dt13) + mu_hg/(12.0*r1_norm**3))) * r1_vec
+                + ((dt23 - dt12) * (1.0/(dt12*dt23) + mu_hg/(12.0*r2_norm**3))) * r2_vec
+                + (dt12 * (1.0/(dt23*dt13) + mu_hg/(12.0*r3_norm**3))) * r3_vec)
 
         # Convert to SI units
         r2_si = r2_vec * AU
@@ -1136,6 +1153,14 @@ def process_all_triples(positions):
     n = len(positions)
     candidate_triples = []
     
+    if n >= 5:
+        # PRIORITY 0 (highest): 1st, 3rd, 5th observations maximise the temporal
+        # baseline and minimise the near-coplanarity that plagues short arcs.
+        candidate_triples.extend([
+            (0, 2, 4),   # 1st, 3rd, 5th – maximum baseline for 5+ observations
+            (0, 1, 4),
+            (1, 2, 4),
+        ])
     if n >= 4:
         # PRIORITY 1: Maximum-spaced triples (best for Gauss - reduces coplanarity)
         candidate_triples.extend([
@@ -1147,12 +1172,6 @@ def process_all_triples(positions):
             (0, 1, 2),       # First three (most coplanar for short arc)
             (1, 2, 3),       # Later observations
         ])
-        if n >= 5:
-            candidate_triples.extend([
-                (0, 2, 4),   # Maximum baseline - BEST for 5+ observations
-                (0, 1, 4),
-                (1, 2, 4),
-            ])
         if n >= 6:
             candidate_triples.append((0, 2, 5))  # Full span
     else:

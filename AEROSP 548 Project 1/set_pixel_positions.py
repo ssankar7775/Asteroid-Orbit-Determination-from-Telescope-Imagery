@@ -170,10 +170,12 @@ class ImageProcessor:
         stars.sort(key=lambda x: x[2], reverse=True)
         return stars[:num_stars]
 
-    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None, max_candidates=5):
+    def detect_asteroid_from_diff(self, diff_image, threshold=30, exclude_regions=None, max_candidates=5,
+                                  min_area=3):
         """
         Detect asteroid candidate from difference image.
         Excludes regions around known reference stars.
+        Single-pixel noise is rejected via a minimum area filter.
         """
         # Threshold difference image
         _, thresh = cv2.threshold(diff_image, threshold, 255, cv2.THRESH_BINARY)
@@ -181,12 +183,16 @@ class ImageProcessor:
         
         candidates = []
         for cnt in contours:
+            # Reject single-pixel noise: require minimum blob area
+            area = cv2.contourArea(cnt)
+            if area < min_area:
+                continue
+
             # Calculate centroid of each detected region
             M = cv2.moments(cnt)
             if M['m00'] != 0:
                 cx = int(M['m10'] / M['m00'])
                 cy = int(M['m01'] / M['m00'])
-                area = cv2.contourArea(cnt)
                 
                 # Calculate brightness
                 y1, y2 = max(0, cy-2), min(diff_image.shape[0], cy+3)
@@ -350,16 +356,18 @@ def select_asteroid_by_motion(pair, candidates, previous_asteroids, mappings, re
     # Step 1: Get positions from previous pairs
     pair1, pair2 = pairs_list[0], pairs_list[1]
     pos1, pos2 = previous_asteroids[pair1], previous_asteroids[pair2]
-    # Use second image of each pair for RA/Dec conversion (detection occurred in second image)
-    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[1]])
-    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[1]])
+    # Use FIRST image of each pair for RA/Dec conversion.
+    # The registered difference image is aligned to img1's coordinate frame,
+    # so the detected pixel position lives in img1's astrometric grid.
+    ra1, dec1 = calculator.pixel_to_ra_dec(pos1[0], pos1[1], mappings[pair1[0]])
+    ra2, dec2 = calculator.pixel_to_ra_dec(pos2[0], pos2[1], mappings[pair2[0]])
     if ra1 is None or ra2 is None:
         return None
     
-    # Step 2: Extract observation times - use SECOND image dates (where detection occurred)
-    date1_str = pair1[1].split('_')[0]   # e.g., '14OCT2025'
-    date2_str = pair2[1].split('_')[0]   # e.g., '23OCT2025'
-    # Predict to img1 date (registered diff is in img1's coordinate frame)
+    # Step 2: Extract observation times - use FIRST image dates (diff is in img1's frame)
+    date1_str = pair1[0].split('_')[0]   # e.g., '13OCT2025'
+    date2_str = pair2[0].split('_')[0]   # e.g., '21OCT2025'
+    # Predict to img1 date of the current pair
     date3_str = img1.split('_')[0]       # e.g., '25OCT2025'
     dates = [_parse_date(d) for d in [date1_str, date2_str, date3_str]]
     if None in dates:
@@ -569,11 +577,17 @@ def run_set_pixel_positions():
             affine_M = cv2.getAffineTransform(np.float32(src_pts[:3]), np.float32(dst_pts[:3]))
             h, w = processor.images[img1].shape[:2]
             img2_registered = cv2.warpAffine(processor.images[img2], affine_M, (w, h))
-            diff_raw = cv2.absdiff(processor.images[img1], img2_registered)
         else:
             print(f"    WARNING: Only {len(src_pts)} reference star(s) available for registration "
                   f"(need 3). Using unregistered difference image - results may be unreliable.")
-            diff_raw = cv2.absdiff(processor.images[img1], processor.images[img2])
+            img2_registered = processor.images[img2]
+
+        # Apply Gaussian blur before differencing to suppress single-pixel hot pixels
+        # and cosmic rays while preserving the extended PSF of a real stellar object.
+        ksize = (5, 5)
+        img1_blurred = cv2.GaussianBlur(processor.images[img1], ksize, 1.0)
+        img2_blurred = cv2.GaussianBlur(img2_registered, ksize, 1.0)
+        diff_raw = cv2.absdiff(img1_blurred, img2_blurred)
         _, diff_images[pair] = cv2.threshold(diff_raw, 30, 255, cv2.THRESH_BINARY)
         
         # Create exclusion regions for reference stars from BOTH images
@@ -600,8 +614,23 @@ def run_set_pixel_positions():
             selected = select_asteroid_by_motion(pair, candidates, asteroids, mappings, reference_stars, calculator)
             asteroids[pair] = selected if selected else candidates[0][:2]
     
-    # Step 6: Save positions to CSV
-    print("\nStep 6: Save positions to CSV...")
+    # Step 6: Print extracted RA/Dec for each detection epoch (smoothness check)
+    print("\nStep 6a: Asteroid RA/Dec coordinates (smoothness check)...")
+    print(f"  {'Image pair':<45} {'RA (deg)':>12} {'Dec (deg)':>12} {'Pixel':>14}")
+    prev_ra, prev_dec = None, None
+    for pair, (ast_x, ast_y) in asteroids.items():
+        img1, img2 = pair
+        ra, dec = calculator.pixel_to_ra_dec(ast_x, ast_y, mappings[img1])
+        if ra is not None:
+            dra_str = f"  ΔRA={ra - prev_ra:+.4f}°" if prev_ra is not None else ""
+            ddec_str = f"  ΔDec={dec - prev_dec:+.4f}°" if prev_dec is not None else ""
+            print(f"  {img1:<45} {ra:>12.4f} {dec:>12.4f} ({int(ast_x)},{int(ast_y)}){dra_str}{ddec_str}")
+            prev_ra, prev_dec = ra, dec
+        else:
+            print(f"  {img1:<45} (mapping failed)")
+
+    # Step 7: Save positions to CSV
+    print("\nStep 7: Save positions to CSV...")
     with open(csv_file, 'w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['image', 'star', 'x', 'y'])
@@ -611,8 +640,8 @@ def run_set_pixel_positions():
                     writer.writerow([img, star, int(data['pixel'][0]), int(data['pixel'][1])])
     print(f"  Saved {csv_file}")
     
-    # Step 7: Visualize detections
-    print("\nStep 7: Generate visualization plots...")
+    # Step 8: Visualize detections
+    print("\nStep 8: Generate visualization plots...")
     for i, pair in enumerate(pairs):
         if pair in asteroids and pair in diff_images:
             vis_file = f"asteroid_images/visualization_{pair[0].replace('.png', '')}_vs_{pair[1].replace('.png', '')}.png"

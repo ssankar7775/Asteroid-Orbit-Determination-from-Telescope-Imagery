@@ -9,7 +9,7 @@ elements / RMS residuals are displayed side-by-side for easy comparison.
 
 import numpy as np
 from initial_orbit_determination import (
-    propagate_orbit, AU, MU_SUN, rotate_ecliptic_to_equatorial, 
+    propagate_orbit, AU, MU_SUN, C_LIGHT, rotate_ecliptic_to_equatorial, 
     compute_orbital_elements, state_from_elements
 )
 
@@ -77,16 +77,28 @@ def compute_predicted_ra_dec(orbit, observer_pos, time):
     
     Algorithm:
     1. Propagate orbit to observation time
-    2. Convert from ecliptic to equatorial frame
-    3. Compute direction vector from observer to asteroid
-    4. Convert direction to RA/Dec
+    2. Apply light-time correction (single-iteration)
+    3. Convert from ecliptic to equatorial frame
+    4. Compute direction vector from observer to asteroid
+    5. Convert direction to RA/Dec
     """
     r_pred, v_pred = propagate_orbit(orbit, time)
     if r_pred is None:
         return None, None
 
-    # Rotate from ecliptic to equatorial frame
+    # First pass: rotate to equatorial to get approximate observer-to-asteroid distance
     r_pred_eq = rotate_ecliptic_to_equatorial(r_pred)
+
+    # Light-time correction: the observed direction corresponds to where the
+    # asteroid was τ = ρ/c seconds ago, not its position at the observation time.
+    # ρ is in metres (SI), C_LIGHT is in m/s → rho/(C_LIGHT * 86400) = days.
+    rho = np.linalg.norm(r_pred_eq - observer_pos)
+    tau_days = rho / (C_LIGHT * 86400.0)  # light-travel time in days (~0.016 d for Ceres)
+
+    # Second pass: propagate to light-time corrected epoch
+    r_pred_lt, _ = propagate_orbit(orbit, time - tau_days)
+    if r_pred_lt is not None:
+        r_pred_eq = rotate_ecliptic_to_equatorial(r_pred_lt)
 
     # Direction vector from observer to asteroid
     direction_vector = r_pred_eq - observer_pos
