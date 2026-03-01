@@ -385,7 +385,7 @@ def compute_orbital_elements(r, v, t):
 
     # Argument of periapsis
     if e > 1e-10 and n_mag > 1e-10:
-        arg_peri = np.arctan2(np.dot(e_vec, n) / n_mag, np.dot(e_vec, np.cross(h, e_vec)) / (h_mag * e * r_mag))
+        arg_peri = np.arctan2(np.dot(e_vec, np.cross(h, n)) / (h_mag * n_mag), np.dot(n, e_vec) / n_mag)
         arg_peri = arg_peri * 180 / np.pi
         arg_peri = arg_peri % 360
     else:
@@ -393,7 +393,7 @@ def compute_orbital_elements(r, v, t):
 
     # True anomaly
     if e > 1e-10:
-        true_anom = np.arctan2(np.dot(r, e_vec) / (e * r_mag), np.dot(r, np.cross(h, e_vec)) / (h_mag * e * r_mag))
+        true_anom = np.arctan2(np.dot(r, np.cross(h, e_vec)) / (h_mag * e * r_mag), np.dot(r, e_vec) / (e * r_mag))
         true_anom = true_anom * 180 / np.pi
         true_anom = true_anom % 360
     else:
@@ -508,8 +508,9 @@ def state_from_elements(elements):
         nu = np.arctan2(sin_nu, cos_nu)
 
         r = a * (1 - e * np.cos(E))
-        v_x_p = -np.sqrt(mu / (a * (1 - e**2))) * np.sin(E)
-        v_y_p = np.sqrt(mu / (a * (1 - e**2))) * (np.cos(E) - e)
+        denom_E = 1 - e * np.cos(E)
+        v_x_p = -np.sqrt(mu / a) * np.sin(E) / denom_E
+        v_y_p = np.sqrt(mu / a) * np.sqrt(1 - e**2) * np.cos(E) / denom_E
     else:  # Hyperbolic
         a_abs = abs(a)
         M = M0_rad
