@@ -14,6 +14,24 @@ from initial_orbit_determination import (
 )
 
 # ============================================================================
+# MODULE-LEVEL CONSTANTS
+# ============================================================================
+
+# Bayesian prior pseudo-observation targets (main-belt center values)
+_PRIOR_TARGET_A_AU = 2.7   # AU
+_PRIOR_TARGET_E    = 0.1
+_PRIOR_TARGET_I    = 10.0  # degrees
+
+# Bayesian prior pseudo-observation weights (used in both LM and NR)
+_PRIOR_W_A = 0.5 / AU
+_PRIOR_W_E = 1.0
+_PRIOR_W_I = 0.1
+
+# Trust region limits shared by both correction algorithms
+_MAX_DELTA_R = 10.0 * AU      # metres
+_MAX_DELTA_V = 100_000.0      # m/s
+
+# ============================================================================
 # SECTION 1: PRIOR PENALTIES
 # ============================================================================
 
@@ -163,8 +181,8 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
     min_lambda = 1e-6    # Lower limit for damping
     
     # Trust region limits
-    max_delta_r = 10.0 * AU
-    max_delta_v = 100000.0
+    max_delta_r = _MAX_DELTA_R
+    max_delta_v = _MAX_DELTA_V
     
     # Tikhonov regularization
     tikhonov_reg = 1e-6
@@ -187,11 +205,11 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
             y_obs.extend([obs['ra_deg'], obs['dec_deg']])
         
         # Bayesian Prior Pseudo-Observations (weak main-belt regularization)
-        w_a = 0.5 / AU    # Weight for semi-major axis (weak)
-        w_e = 1.0         # Weight for eccentricity (weak)
-        w_i = 0.1         # Weight for inclination (weak)
+        w_a = _PRIOR_W_A
+        w_e = _PRIOR_W_E
+        w_i = _PRIOR_W_I
         
-        y_obs.extend([2.7 * AU * w_a, 0.1 * w_e, 10.0 * w_i])
+        y_obs.extend([_PRIOR_TARGET_A_AU * AU * w_a, _PRIOR_TARGET_E * w_e, _PRIOR_TARGET_I * w_i])
         y_pred.extend([orbit['semi_major_axis'] * w_a, orbit['eccentricity'] * w_e, orbit['inclination'] * w_i])
         
         y_obs = np.array(y_obs)
@@ -363,14 +381,15 @@ def differential_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
 # SECTION 4: NEWTON-RAPHSON DIFFERENTIAL CORRECTION
 # ============================================================================
 
-def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5):
+def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5,
+                               tikhonov_reg=1e-6):
     """
     Refine all 6 orbital elements using Newton-Raphson (Gauss-Newton) algorithm.
 
     Unlike Levenberg-Marquardt, the pure Gauss-Newton step has **no** damping
     parameter.  At each iteration the normal equations are solved directly:
 
-        dx = (J^T J + reg*I)^{-1}  J^T dy
+        dx = (J^T J + tikhonov_reg*I)^{-1}  J^T dy
 
     where J is the numerical Jacobian and dy is the observation residual.
     Eccentricity clamping and angle wrap-around handling mirror the LM version
@@ -379,7 +398,7 @@ def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5
     Algorithm Steps:
     1. Compute predictions and residuals from current orbit.
     2. Build Jacobian matrix via finite differences.
-    3. Solve normal equations: (J^T J + reg*I) dx = J^T dy.
+    3. Solve normal equations: (J^T J + tikhonov_reg*I) dx = J^T dy.
     4. Apply step (with optional trust-region scaling).
     5. Clamp orbital elements to physical ranges.
     6. Repeat until convergence or max iterations reached.
@@ -390,6 +409,11 @@ def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5
                     'observer_pos', 'time'.
     - max_iter: Maximum iterations.
     - tol: Convergence tolerance on ||dx||.
+    - tikhonov_reg: Ridge regularization added to J^T J to handle rank-deficiency.
+
+    Returns:
+    - Refined orbit dictionary (same structure as initial_orbit), or None if
+      orbit propagation fails during the iteration.
     """
     orbit = initial_orbit.copy()
 
@@ -405,17 +429,14 @@ def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5
         'mean_anomaly': 1e-7
     }
 
-    # Tikhonov regularization (small ridge to handle rank-deficiency)
-    tikhonov_reg = 1e-6
+    # Trust region limits (shared module-level constants)
+    max_delta_r = _MAX_DELTA_R
+    max_delta_v = _MAX_DELTA_V
 
-    # Trust region limits (same bounds as LM for fair comparison)
-    max_delta_r = 10.0 * AU
-    max_delta_v = 100000.0
-
-    # Bayesian prior weights (identical to LM)
-    w_a = 0.5 / AU
-    w_e = 1.0
-    w_i = 0.1
+    # Bayesian prior weights (shared module-level constants)
+    w_a = _PRIOR_W_A
+    w_e = _PRIOR_W_E
+    w_i = _PRIOR_W_I
 
     prev_rms = None
 
@@ -437,7 +458,7 @@ def newton_raphson_correction(initial_orbit, observations, max_iter=50, tol=1e-5
             y_obs.extend([obs['ra_deg'], obs['dec_deg']])
 
         # Bayesian prior pseudo-observations
-        y_obs.extend([2.7 * AU * w_a, 0.1 * w_e, 10.0 * w_i])
+        y_obs.extend([_PRIOR_TARGET_A_AU * AU * w_a, _PRIOR_TARGET_E * w_e, _PRIOR_TARGET_I * w_i])
         y_pred.extend([orbit['semi_major_axis'] * w_a, orbit['eccentricity'] * w_e, orbit['inclination'] * w_i])
 
         y_obs = np.array(y_obs)
@@ -552,7 +573,16 @@ def display_comparison(lm_orbit, nr_orbit, initial_orbit, observations):
     Print a formatted side-by-side comparison of LM and NR refined orbits.
 
     Shows initial values, both refined values, and per-element deltas so
-    differences between the two methods are immediately visible.
+    differences between the two methods are immediately visible.  Falls back
+    to the initial orbit values for any method that returned None.
+
+    Parameters:
+    - lm_orbit: Orbit dict refined by Levenberg-Marquardt (may be None).
+    - nr_orbit: Orbit dict refined by Newton-Raphson (may be None).
+    - initial_orbit: The starting orbit dict before refinement.
+    - observations: List of observation dicts (used to compute RMS residuals).
+
+    Returns: None (prints output only).
     """
     def rms_for(orbit):
         if orbit is None:
