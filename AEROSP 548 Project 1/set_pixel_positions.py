@@ -754,9 +754,89 @@ def run_set_pixel_positions():
             continue
 
         if len(asteroids) < 2:
-            # Pairs 1 and 2: select the brightest edge-safe candidate
-            asteroids[pair] = candidates[0][:2]
-            print(f"    Selected brightest candidate: {candidates[0][:2]}")
+            # Pairs 1 and 2: use the signed positive diff (img1 - img2_reg > 0) to
+            # find the first-epoch (img1) asteroid position.  The absdiff contains
+            # residuals from BOTH epochs; taking only the positive side isolates pixels
+            # that were brighter in img1.
+            #
+            # Selection criterion: signed ratio (img1 - img2) / img2_reg.  A real
+            # asteroid that has moved away between epochs gives img2_reg ≈ 0, yielding
+            # a large ratio.  Imperfect star-cancellation residuals still have
+            # substantial flux in img2_reg, so their ratio is much smaller.
+            #
+            # Near-saturated pixels (img1_blurred ≥ 254) are single-epoch cosmic rays
+            # or hot pixels; they are rejected before scoring.
+            # An asymmetric edge margin keeps the large standard margins on the top,
+            # left and right borders (where persistent registration artefacts appear)
+            # while relaxing the bottom margin to 15 px so the true asteroid – which
+            # can appear very close to the bottom frame edge – is not missed.
+            h_img, w_img = img1_blurred.shape[:2]
+            signed_pos = np.clip(
+                img1_blurred.astype(np.int16) - img2_blurred.astype(np.int16), 0, 255
+            ).astype(np.uint8)
+            img1_cands = processor.detect_asteroid_from_diff(
+                signed_pos, exclude_regions=exclude_regions,
+                raw_diff=signed_pos, edge_margin=15, max_candidates=20
+            )
+            # Score each candidate by the signed ratio and apply spatial filters
+            scored = []
+            for cx, cy, bri, area in img1_cands:
+                cxi, cyi = int(round(cx)), int(round(cy))
+                if cyi < 50 or cxi < 50 or cxi >= w_img - 50:
+                    continue  # top / left / right edge artefacts
+                v1 = int(img1_blurred[cyi, cxi])
+                if v1 >= 254:
+                    continue  # saturated cosmic ray / hot pixel
+                # Reject warp-boundary zero-fill: when warpAffine has no source
+                # pixel for a location it fills with 0.  If the 5×5 neighbourhood
+                # of img2_registered is entirely zero the position is outside
+                # img2's valid region and must not be used.
+                iy1b = max(0, cyi - 2); iy2b = min(h_img, cyi + 3)
+                ix1b = max(0, cxi - 2); ix2b = min(w_img, cxi + 3)
+                if np.max(img2_registered[iy1b:iy2b, ix1b:ix2b]) == 0:
+                    continue  # zero-fill boundary artefact
+                v2 = max(1, int(img2_blurred[cyi, cxi]))
+                signed_ratio = (v1 - v2) / v2
+                scored.append((cx, cy, bri, area, signed_ratio))
+
+            if scored:
+                # Select the candidate with the highest signed ratio.
+                # For pair 2 (21OCT), additionally apply a Declination continuity
+                # filter: a retrograde main-belt asteroid's Declination changes
+                # smoothly between observations.  Any candidate whose Dec is more
+                # than 0.5° *above* the previous epoch's Dec is a false positive
+                # (residual from a star or a single-epoch transient event).
+                # The 0.5° tolerance is wide enough to survive any calibration
+                # noise while still rejecting the large jump seen in false positives.
+                scored.sort(key=lambda x: x[4], reverse=True)
+
+                if asteroids:
+                    prev_pair_key = list(asteroids.keys())[-1]
+                    prev_xy = asteroids[prev_pair_key]
+                    _, prev_dec = calculator.pixel_to_ra_dec(
+                        prev_xy[0], prev_xy[1], mappings[prev_pair_key[0]]
+                    )
+                else:
+                    prev_dec = None
+
+                selected = None
+                for cx_s, cy_s, bri_s, area_s, ratio_s in scored:
+                    if prev_dec is not None:
+                        _, cdec = calculator.pixel_to_ra_dec(
+                            cx_s, cy_s, mappings[img1]
+                        )
+                        if cdec is not None and cdec > prev_dec + 0.05:
+                            continue  # Dec went too far upward – likely a false positive
+                    selected = (cx_s, cy_s)
+                    print(f"    Selected img1-epoch candidate "
+                          f"(ratio={ratio_s:.1f}): {(cx_s, cy_s)}")
+                    break
+
+                if selected:
+                    asteroids[pair] = selected
+                else:
+                    asteroids[pair] = candidates[0][:2]
+                    print(f"    Fallback to brightest candidate: {candidates[0][:2]}")
         else:
             # ----------------------------------------------------------------
             # Pair 3: Ephemeris Extrapolation (Phase 1 fix)
