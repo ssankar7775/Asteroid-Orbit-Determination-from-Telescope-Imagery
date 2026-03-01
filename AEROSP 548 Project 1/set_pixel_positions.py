@@ -624,11 +624,10 @@ def run_set_pixel_positions():
         if ra is not None:
             dra_str = f"  ΔRA={ra - prev_ra:+.4f}°" if prev_ra is not None else ""
             ddec_str = f"  ΔDec={dec - prev_dec:+.4f}°" if prev_dec is not None else ""
-            print(f"  {img1:<45} {ra:>12.4f} {dec:>12.4f} ({int(ast_x)},{int(ast_y)}) "
-                  f"{dra_str}{ddec_str}")
+            print(f"  {img1:<45} {ra:>12.4f} {dec:>12.4f} ({int(ast_x)},{int(ast_y)}){dra_str}{ddec_str}")
             prev_ra, prev_dec = ra, dec
         else:
-            print(f"  {img1:<45} {'(mapping failed)'}")
+            print(f"  {img1:<45} (mapping failed)")
 
     # Step 7: Save positions to CSV
     print("\nStep 7: Save positions to CSV...")

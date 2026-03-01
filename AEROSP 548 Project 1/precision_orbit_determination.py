@@ -91,8 +91,9 @@ def compute_predicted_ra_dec(orbit, observer_pos, time):
 
     # Light-time correction: the observed direction corresponds to where the
     # asteroid was τ = ρ/c seconds ago, not its position at the observation time.
+    # ρ is in metres (SI), C_LIGHT is in m/s → rho/(C_LIGHT * 86400) = days.
     rho = np.linalg.norm(r_pred_eq - observer_pos)
-    tau_days = rho / (C_LIGHT * 86400.0)  # light-travel time in days
+    tau_days = rho / (C_LIGHT * 86400.0)  # light-travel time in days (~0.016 d for Ceres)
 
     # Second pass: propagate to light-time corrected epoch
     r_pred_lt, _ = propagate_orbit(orbit, time - tau_days)

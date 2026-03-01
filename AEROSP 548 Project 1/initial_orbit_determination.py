@@ -268,7 +268,9 @@ def gauss_method(u1, u2, u3, R1, R2, R3, t1, t2, t3):
     poly_coeffs = np.array([1.0, 0.0, a_coef, 0.0, 0.0, b_coef, 0.0, 0.0, c_coef])
     roots = np.roots(poly_coeffs)
     
-    # Filter for real, positive roots within the Main Belt heliocentric range
+    # Filter for real, positive roots within the Main Belt heliocentric range.
+    # The problem specification calls for 2.0–3.5 AU; this rejects spurious roots
+    # at small distances (inner planets) and very large distances (outer solar system).
     real_roots = []
     for root in roots:
         if abs(root.imag) < 1e-5:
